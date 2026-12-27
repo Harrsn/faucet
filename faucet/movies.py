@@ -37,6 +37,43 @@ def add_movie(tmdb_id: int, title: str, year: int | None, poster: str | None,
     return mid
 
 
+def collection_view(collection_id: int, visible: set[int] | None = None) -> dict:
+    """A TMDb collection with each movie's standing here: "have" (on disk),
+    "monitored" (wanted, not here yet) or "absent". `visible` limits what a
+    member is told about to the movies they can see (None = everything): a
+    movie in a library hidden from them reads as absent, with no id."""
+    col = tmdb.collection(collection_id)
+    if not col:
+        return {}
+    with db.connect() as c:
+        mine = {r["tmdb_id"]: dict(r) for r in c.execute(
+            "SELECT id, tmdb_id, status, monitored FROM movies WHERE tmdb_id IS NOT NULL")}
+    parts = []
+    for p in col["parts"]:
+        m = mine.get(p["tmdb_id"])
+        if m and visible is not None and m["id"] not in visible:
+            m = None
+        state = "absent" if not m else "have" if m["status"] == "have" else \
+            "monitored" if m["monitored"] else "absent"
+        parts.append({**p, "movie_id": m["id"] if m and state != "absent" else None, "state": state})
+    return {**col, "parts": parts, "have": sum(p["state"] == "have" for p in parts),
+            "monitored": sum(p["state"] == "monitored" for p in parts), "total": len(parts)}
+
+
+def monitor_collection(collection_id: int, profile_id: int | None = None) -> dict:
+    """Monitor every movie of a collection that isn't monitored yet (ones not
+    released yet included: they're hunted once there is something to find)."""
+    col = collection_view(collection_id)
+    if not col:
+        return {"added": 0, "titles": []}
+    added = []
+    for p in col["parts"]:
+        if p["state"] == "absent":
+            add_movie(p["tmdb_id"], p["title"], p["year"], p["poster"], profile_id)
+            added.append(p["title"])
+    return {"added": len(added), "titles": added}
+
+
 def get_movie(movie_id: int) -> dict | None:
     with db.connect() as c:
         r = c.execute("SELECT * FROM movies WHERE id=?", (movie_id,)).fetchone()

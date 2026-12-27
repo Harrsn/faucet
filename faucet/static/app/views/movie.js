@@ -6,6 +6,7 @@ import { pickVideo } from "../ui/filepicker.js";
 import { fixMatch } from "../ui/fixmatch.js";
 import { wireMenu } from "../ui/menu.js";
 import { confirmDialog } from "../ui/modal.js";
+import { enhanceRails, rail } from "../ui/rail.js";
 import { releaseSearch } from "../ui/releases.js";
 import { toast } from "../ui/toast.js";
 
@@ -21,6 +22,26 @@ function state(d) {
   if (d.file) return ["have", "On disk", ""];
   if (w) return ["wanted", "Wanted", w.next_search ? `next search ${until(w.next_search)}` : "searching soon"];
   return ["skipped", "Not monitored", ""];
+}
+
+function collectionPanel(c, m, admin) {
+  const rest = c.total - c.have - c.monitored;
+  const card = (p) => {
+    const body = html`<span class="art" style="${p.poster ? bg(p.poster) : tint(p.title)}">
+        ${p.tmdb_id === m.tmdb_id ? html`<span class="chip">This movie</span>`
+          : p.state === "have" ? html`<span class="chip">On disk</span>`
+          : p.state === "monitored" ? html`<span class="chip warn">Wanted</span>` : html`<span></span>`}
+        ${p.poster ? "" : html`<span class="placeholder-title">${p.title}</span>`}
+      </span>
+      <span class="t">${p.title}</span><span class="s">${p.year || "Not released yet"}</span>`;
+    return p.movie_id && p.tmdb_id !== m.tmdb_id
+      ? html`<a class="card poster" role="listitem" href="${links.movie(p.movie_id)}">${body}</a>`
+      : html`<span class="card poster${p.state === "absent" ? " dim" : ""}" role="listitem">${body}</span>`;
+  };
+  return html`<div class="panel"><div class="integ-h"><h3>${c.name}</h3>
+      ${admin && rest > 0 ? html`<button class="btn line" type="button" data-colmonitor>Monitor the other ${rest}</button>` : ""}</div>
+    <p class="muted" style="margin:6px 0 14px">${c.have} of ${c.total} on disk${c.monitored ? ` · ${c.monitored} more wanted` : ""}.</p>
+    ${rail(c.name, c.parts.map(card))}</div>`;
 }
 
 export async function render(el, ctx) {
@@ -85,8 +106,20 @@ export async function render(el, ctx) {
               ${d.want.next_search ? html`<dt>Next search</dt><dd>${stamp(d.want.next_search)}</dd>` : ""}
             </dl>` : ""}
         </div>
+        ${d.collection ? collectionPanel(d.collection, m, admin) : ""}
         ${admin ? html`<div class="panel"><h3>Hunt log</h3><div data-log><div class="empty">Loading…</div></div></div>` : ""}
       </div></div>`);
+    enhanceRails(el);
+    const cm = el.querySelector("[data-colmonitor]");
+    if (cm) cm.addEventListener("click", async () => {
+      const c = d.collection, n = c.total - c.have - c.monitored;
+      if (!await confirmDialog(`Monitor the rest of ${c.name}?`, `${n} more movie${n === 1 ? "" : "s"} will be monitored and hunted with ${m.profile_id ? "this movie's quality profile" : "the default quality profile"}.`, "Monitor")) return;
+      try {
+        const r = await api.post(`/api/movies/collections/${c.id}/monitor`, { profile_id: m.profile_id || null });
+        toast(`Monitoring ${r.added} more movie${r.added === 1 ? "" : "s"}.`);
+        reload();
+      } catch (err) { toast(err.message, "err"); }
+    });
     if (admin) wire();
   }
 

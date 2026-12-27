@@ -593,3 +593,7 @@ details.more > summary { cursor: pointer; color: var(--text-2); font-size: 13.5p
 details.more > summary:hover { color: var(--text); }
 .auditlog { max-height: 520px; overflow-y: auto; }
 .auditlog .pk-row { padding: 9px 14px; }
+
+/* movie page: the collection it belongs to */
+.card.poster.dim .art { opacity: .38; filter: grayscale(.6); }
+span.card.poster { cursor: default; }

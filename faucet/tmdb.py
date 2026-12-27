@@ -225,6 +225,55 @@ def external_ids(tmdb_id: int, media_type: str) -> dict:
     return out
 
 
+def collection_of(tmdb_id: int) -> dict:
+    """The collection a movie belongs to: {"id", "name"}, or {} when it isn't
+    part of one (or TMDb is off or unreachable). Cached like everything else,
+    including the "no collection" answer."""
+    if not enabled():
+        return {}
+    ck = f"moviecoll:{int(tmdb_id)}"
+    cached = _cache_get(ck)
+    if cached is not None:
+        return cached
+    try:
+        d = _get(f"/movie/{int(tmdb_id)}", {})
+    except requests.RequestException:
+        return {}
+    b = d.get("belongs_to_collection") or {}
+    out = {"id": b["id"], "name": b.get("name") or ""} if b.get("id") else {}
+    _cache_put(ck, out)
+    return out
+
+
+def collection(collection_id: int) -> dict:
+    """A TMDb collection and its movies in release order (unreleased last):
+    {"id", "name", "overview", "poster", "parts": [{tmdb_id, title, year,
+    poster, released}]}. {} when unknown."""
+    if not enabled():
+        return {}
+    ck = f"collection:{int(collection_id)}"
+    cached = _cache_get(ck)
+    if cached is not None:
+        return cached
+    try:
+        d = _get(f"/collection/{int(collection_id)}", {})
+    except requests.RequestException:
+        return {}
+    parts = []
+    for p in d.get("parts") or []:
+        date = p.get("release_date") or ""
+        if not p.get("id") or not (p.get("title") or p.get("name")):
+            continue
+        parts.append({"tmdb_id": p["id"], "title": p.get("title") or p.get("name"),
+                      "year": int(date[:4]) if date[:4].isdigit() else None,
+                      "poster": _poster(p.get("poster_path")), "released": date or None})
+    parts.sort(key=lambda p: p["released"] or "9999")
+    out = {"id": int(collection_id), "name": d.get("name") or "", "overview": d.get("overview") or "",
+           "poster": _poster(d.get("poster_path")), "parts": parts}
+    _cache_put(ck, out)
+    return out
+
+
 def details(tmdb_id: int, media_type: str, fresh: bool = False) -> dict:
     if not enabled():
         return {}
@@ -239,6 +288,11 @@ def details(tmdb_id: int, media_type: str, fresh: bool = False) -> dict:
         d = _get(path, {})
     except requests.RequestException:
         return {}
+    if media_type == "movie":
+        # the same response says which collection it's in: save collection_of a call
+        b = d.get("belongs_to_collection") or {}
+        _cache_put(f"moviecoll:{int(tmdb_id)}",
+                   {"id": b["id"], "name": b.get("name") or ""} if b.get("id") else {})
     title = d.get("title") or d.get("name") or ""
     date = d.get("release_date") or d.get("first_air_date") or ""
     out = {
