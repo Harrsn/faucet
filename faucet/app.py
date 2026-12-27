@@ -2382,6 +2382,32 @@ class RetireBody(BaseModel):
     paths: list[str] | None = None      # None = every recorded duplicate
 
 
+class WatchedRetireIn(BaseModel):
+    movie_ids: list[int]
+
+
+@app.get("/api/library/watched")
+def api_library_watched():
+    """Movies watched (on the connected Plex account) long enough ago to be
+    worth reclaiming. A list only."""
+    from . import plex, watched
+    if not plex.enabled():
+        return {"enabled": False, "items": [], "count": 0, "bytes": 0, "days": 0}
+    items = watched.movie_candidates()
+    return {"enabled": True, "items": items, "count": len(items),
+            "bytes": sum(i["size"] for i in items),
+            "days": watched._int("WATCHED_CLEANUP_DAYS", 30)}
+
+
+@app.post("/api/library/watched/retire")
+def api_library_watched_retire(body: WatchedRetireIn):
+    """Move the chosen watched movies to _superseded/ and stop monitoring them."""
+    from . import watched
+    if not body.movie_ids or len(body.movie_ids) > 500:
+        raise HTTPException(400, "Choose between 1 and 500 movies.")
+    return watched.retire_movies(body.movie_ids)
+
+
 @app.post("/api/library/duplicates/retire")
 def api_library_duplicates_retire(body: RetireBody):
     from . import library
