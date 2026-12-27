@@ -18,7 +18,7 @@ const REASONS = {
 const STATE = { done: ["have", "done"], problem: ["missing", "problem"], removed: ["skipped", "removed"],
                 pending: ["downloading", "downloading"] };
 const EVENT_TEXT = { completed: "finished", sorted: "filed in the library", stalled: "stalled", failed: "failed",
-  suspicious: "flagged as suspicious", grab_failed: "couldn't be added", removed: "removed" };
+  suspicious: "flagged as suspicious", grab_failed: "couldn't be added", removed: "removed", seeding: "filed, now seeding" };
 const EV = { added: "downloading", completed: "have", sorted: "have", removed: "skipped", failed: "wanted",
              grab_failed: "wanted", suspicious: "upgrade", stalled: "upgrade" };
 

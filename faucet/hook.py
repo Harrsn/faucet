@@ -169,6 +169,12 @@ def main():
 
     # 2. optional auto-remove
     if os.environ.get("REMOVE_ON_COMPLETE", "0") in ("1", "true", "yes") and tid:
+        from . import seeding
+        if rc == SORT_OK and seeding.active():
+            # keep it seeding; the scheduler removes it at the goal
+            seeding.hold(tid, name)
+            record("seeding", name, f"seeding until {seeding.describe()}, then removed")
+            return 0
         try:
             make_client(config.client_kind, config.client_url, config.client_user,
                         config.client_pass, config.request_timeout).remove(tid, True)

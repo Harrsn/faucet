@@ -823,6 +823,15 @@ def _run_once() -> dict:
         except Exception as e:                   # noqa: BLE001 - never kill the tick
             log.warning("Sweep error: %s", e)
 
+    # 3b. torrents kept to seed: remove the ones that reached their goal
+    try:
+        from . import seeding
+        gone = seeding.reap()
+        if gone:
+            log.info("Removed %d torrent(s) that finished seeding.", len(gone))
+    except Exception as e:                       # noqa: BLE001 - never kill the tick
+        log.warning("Seeding check error: %s", e)
+
     # 4. library-aware pipeline
     lib_summary = {}
     try:

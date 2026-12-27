@@ -18,6 +18,12 @@ _SPEC = [
      "Releases usually appear within a day; searching on air day mostly finds nothing.", None),
     ("REMOVE_ON_COMPLETE", "general", "Downloads", "Remove torrents once sorted", "bool", False, None, None, "",
      "Off keeps them seeding in the client; on removes them (files stay in the library).", None),
+    ("SEED_RATIO", "general", "Downloads", "…but seed first, to a ratio of", "float", 0, 0, 100, "",
+     "0 = no ratio goal. With a goal set, downloads are copied (or hardlinked) into the library instead "
+     "of moved, so each one takes its space twice until it's removed.", None),
+    ("SEED_HOURS", "general", "Downloads", "…or for", "int", 0, 0, 8760, "hours",
+     "0 = no time goal. Whichever goal is reached first removes the torrent; both 0 removes it straight away.",
+     None),
     ("BIG_DOWNLOAD_GB", "general", "Downloads", "Warn before grabbing anything larger than", "int", 20, 1, 1000, "GB",
      "Manual grabs above this ask for confirmation.", None),
     ("REQUEST_LIMIT", "general", "Requests", "Requests each member can make", "int", 0, 0, 500, "",

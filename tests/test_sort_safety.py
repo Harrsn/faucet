@@ -415,3 +415,147 @@ def test_dry_run_touches_nothing(env):
     assert env.S.sort_release(good, dry=True) == env.S.EXIT_OK
     assert f.exists() and g.exists()
     assert not list(env.lib.rglob("*.mkv"))
+
+
+# ── seed before removing (faucet.seeding) ────────────────────────────────────
+
+class _SeedClient:
+    def __init__(self, transfers):
+        self.transfers, self.removed = list(transfers), []
+
+    def list_transfers(self):
+        return self.transfers
+
+    def remove(self, tid, delete_data=False):
+        self.removed.append((tid, delete_data))
+
+
+def _t(tid, name, ratio, percent=100.0):
+    from faucet.clients.base import Transfer
+    return Transfer(id=tid, name=name, percent=percent, down_rate=0, up_rate=0,
+                    status="seeding", eta=-1, ratio=ratio, size=1)
+
+
+@pytest.mark.parametrize("ratio,hours,on", [("0", "0", False), ("1.5", "0", True), ("0", "48", True)])
+def test_seeding_is_off_until_a_goal_is_set(monkeypatch, ratio, hours, on):
+    from faucet import seeding
+    monkeypatch.setenv("REMOVE_ON_COMPLETE", "1")
+    monkeypatch.setenv("SEED_RATIO", ratio)
+    monkeypatch.setenv("SEED_HOURS", hours)
+    assert seeding.active() is on
+    monkeypatch.setenv("REMOVE_ON_COMPLETE", "0")           # nothing is removed, so nothing to hold
+    assert seeding.active() is False
+
+
+@pytest.mark.parametrize("mode", ["move", "auto", "copy"])
+def test_a_release_kept_to_seed_is_never_moved(env, monkeypatch, mode):
+    monkeypatch.setenv("REMOVE_ON_COMPLETE", "1")
+    monkeypatch.setenv("SEED_RATIO", "2")
+    monkeypatch.setattr(env.S, "MODE", mode)
+    rel = env.dl / "Some.Show.S01E01.1080p.WEB.x264-GRP"
+    f = mk(rel / "Some.Show.S01E01.1080p.WEB.x264-GRP.mkv", 2)
+    mk(rel / "notes.nfo", 0.01)
+    assert env.S.sort_release(rel, dry=False) == env.S.EXIT_OK
+    assert f.exists(), "the torrent lost its data"
+    filed = list((env.lib / "tvshows").rglob("*.mkv"))
+    assert len(filed) == 1 and filed[0].stat().st_size == f.stat().st_size
+    assert not (env.dl / "_failed").exists()                # leftovers stay with the torrent
+    # without a goal, the same settings consume the release as before
+    monkeypatch.setenv("SEED_RATIO", "0")
+    monkeypatch.setattr(env.S, "MODE", "move")
+    rel2 = env.dl / "Some.Show.S01E02.1080p.WEB.x264-GRP"
+    g = mk(rel2 / "Some.Show.S01E02.1080p.WEB.x264-GRP.mkv", 2)
+    assert env.S.sort_release(rel2, dry=False) == env.S.EXIT_OK and not g.exists()
+
+
+@pytest.mark.parametrize("rc,held", [(0, True), (4, False), (5, False)])
+def test_hook_holds_a_clean_sort_and_removes_anything_else(env, monkeypatch, rc, held):
+    monkeypatch.setenv("REMOVE_ON_COMPLETE", "1")
+    monkeypatch.setenv("SEED_HOURS", "24")
+    monkeypatch.setenv("FAUCET_PATH", str(env.dl / "x"))
+    monkeypatch.setenv("FAUCET_ID", "7")
+    from faucet import hook, seeding
+    importlib.reload(hook)
+    client = _SeedClient([])
+    monkeypatch.setattr(hook, "make_client", lambda *a, **k: client)
+    monkeypatch.setattr(hook.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=rc))
+    hook.main()
+    assert bool(client.removed) is not held                 # bait and leftovers never seed
+    assert [r["client_id"] for r in seeding.held()] == (["7"] if held else [])
+    events = [r["event"] for r in env.db.recent_history()]
+    assert ("seeding" in events) is held
+
+
+def test_reap_removes_at_the_ratio_or_the_time_whichever_first(env, monkeypatch):
+    from datetime import datetime, timedelta
+    from faucet import seeding
+    monkeypatch.setenv("REMOVE_ON_COMPLETE", "1")
+    monkeypatch.setenv("SEED_RATIO", "2")
+    monkeypatch.setenv("SEED_HOURS", "48")
+    for tid in ("a", "b", "c", "gone"):
+        seeding.hold(tid, f"rel-{tid}")
+    seeding.hold("a", "rel-a")                               # idempotent
+    old = (datetime.now() - timedelta(hours=50)).isoformat(timespec="seconds")
+    with env.db.connect() as c:
+        c.execute("UPDATE seeding SET since_ts=? WHERE client_id='b'", (old,))
+    client = _SeedClient([_t("a", "rel-a", 2.1), _t("b", "rel-b", 0.3), _t("c", "rel-c", 0.9),
+                          _t("z", "someone else's", 9.0)])
+    assert sorted(seeding.reap(client)) == ["rel-a", "rel-b"]
+    assert sorted(client.removed) == [("a", True), ("b", True)]   # with data: it's in the library
+    assert [r["client_id"] for r in seeding.held()] == ["c"]      # 'gone' forgotten, 'z' never ours
+    details = [r["detail"] for r in env.db.recent_history() if r["event"] == "removed"]
+    assert any("ratio of 2.1" in d for d in details) and any("seeded for 50 h" in d for d in details)
+
+
+def test_reap_when_the_goal_or_removal_is_switched_off(env, monkeypatch):
+    from faucet import seeding
+    monkeypatch.setenv("REMOVE_ON_COMPLETE", "1")
+    monkeypatch.setenv("SEED_RATIO", "2")
+    seeding.hold("a", "rel-a")
+    monkeypatch.setenv("SEED_RATIO", "0")                    # goal cleared: plain remove-once-sorted
+    client = _SeedClient([_t("a", "rel-a", 0.1)])
+    assert seeding.reap(client) == ["rel-a"] and client.removed == [("a", True)]
+    monkeypatch.setenv("SEED_RATIO", "2")
+    seeding.hold("b", "rel-b")
+    monkeypatch.setenv("REMOVE_ON_COMPLETE", "0")            # removal off: left in the client
+    client = _SeedClient([_t("b", "rel-b", 5.0)])
+    assert seeding.reap(client) == [] and client.removed == [] and seeding.held() == []
+
+
+def test_reap_keeps_the_hold_when_the_client_refuses(env, monkeypatch):
+    from faucet import seeding
+    monkeypatch.setenv("REMOVE_ON_COMPLETE", "1")
+    monkeypatch.setenv("SEED_RATIO", "1")
+    seeding.hold("a", "rel-a")
+    client = _SeedClient([_t("a", "rel-a", 3.0)])
+    client.remove = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("client down"))
+    assert seeding.reap(client) == [] and len(seeding.held()) == 1
+
+
+def test_sweep_leaves_seeding_releases_alone_and_adopts_missed_ones(env, monkeypatch):
+    from faucet import seeding, sweep
+    monkeypatch.setenv("REMOVE_ON_COMPLETE", "1")
+    monkeypatch.setenv("SEED_RATIO", "2")
+    monkeypatch.setenv("COMPLETE_DIR", str(env.dl))
+    mk(env.dl / "Held.Show.S01E01.1080p-GRP" / "ep.mkv", 1)
+    mk(env.dl / "Missed.Show.S01E01.1080p-GRP" / "ep.mkv", 1)
+    seeding.hold("h", "Held.Show.S01E01.1080p-GRP")
+    sorted_items = []
+    monkeypatch.setattr(sweep, "_sort_one", lambda item, dry: sorted_items.append(item.name) or 0)
+    client = _SeedClient([_t("m", "Missed.Show.S01E01.1080p-GRP", 0.0),
+                          _t("d", "Still.Downloading", 0.0, percent=40.0)])
+    monkeypatch.setattr(seeding, "_client", lambda: client)
+    out = sweep.run(settle_min=0)
+    assert sorted_items == ["Missed.Show.S01E01.1080p-GRP"] and out["swept"] == 1
+    assert {r["client_id"] for r in seeding.held()} == {"h", "m"}
+    sorted_items.clear()
+    assert sweep.run(settle_min=0)["swept"] == 0 and sorted_items == []   # both held now
+
+
+def test_seed_settings_validate():
+    from faucet import tunables
+    assert tunables.validate("SEED_RATIO", "1.5") == "1.5"
+    assert tunables.validate("SEED_HOURS", "72") == "72"
+    for bad in (("SEED_RATIO", "-1"), ("SEED_RATIO", "abc"), ("SEED_HOURS", "9999")):
+        with pytest.raises(ValueError):
+            tunables.validate(*bad)

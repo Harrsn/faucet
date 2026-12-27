@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.9.0 — 2026-12-27
+
+### Added
+
+- **Seed before removing** (Settings → General → *Downloads*). *Remove
+  torrents once sorted* used to mean the moment a download was filed, so
+  nothing was ever seeded. Set *seed first, to a ratio of* and/or *or for …
+  hours* and a sorted torrent is kept in the client and removed, with its
+  data, when it reaches either goal, whichever comes first. Both at 0 (the
+  default) is the old behaviour, so nothing changes on upgrade.
+  - While a goal is set the sorter never moves a release into the library,
+    whatever `MEDIASORT_MODE` says: it hardlinks where the filesystem allows
+    and copies otherwise, so the torrent keeps its data. A copied release
+    takes its space twice until it is removed.
+  - Only cleanly sorted downloads are held. Anything quarantined or flagged
+    as suspicious is removed at once, as before.
+  - The catch-up sweep leaves held releases alone, and holds the torrent of
+    any release it files that the hook missed.
+  - Clearing the goal removes whatever is being held on the next tick;
+    turning *Remove torrents once sorted* off leaves it in the client.
+  - Activity shows "filed, now seeding", and the removal says what was
+    reached ("seeded to a ratio of 2.1", "seeded for 48 h").
+
 ## 2.8.0 — 2026-12-27
 
 ### Added
