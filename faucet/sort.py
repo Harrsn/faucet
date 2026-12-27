@@ -44,6 +44,8 @@ Env:
   MEDIASORT_MIN_MB            smallest video treated as content (default 50)
   QUARANTINE_DIR              override the quarantine location
   REMOVE_ON_COMPLETE          same flag the hook uses
+  SEED_RATIO / SEED_HOURS     with REMOVE_ON_COMPLETE: the torrent seeds to this
+                              goal first, so files are linked or copied, never moved
   DRY_RUN=1 / --dry-run       log actions only
 """
 from __future__ import annotations
@@ -601,7 +603,28 @@ def _note_placed(dest: Path) -> None:
         pass
 
 
+def _seeding() -> bool:
+    """Is the torrent being kept to seed before removal (faucet.seeding: a
+    SEED_RATIO or SEED_HOURS goal with REMOVE_ON_COMPLETE on)? Then its files
+    must stay where the client has them."""
+    if not _truthy("REMOVE_ON_COMPLETE"):
+        return False
+    for key in ("SEED_RATIO", "SEED_HOURS"):
+        try:
+            if float(os.environ.get(key, "0") or 0) > 0:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
 def _transfer(src: Path, dest: Path) -> str:
+    if _seeding():
+        # never a move, whatever MODE says: link if the filesystem can, else copy
+        if _try_link(src, dest):
+            return "LINKED (seeding)"
+        _copy_atomic(src, dest)
+        return "COPIED (seeding)"
     if MODE in ("auto", "hardlink") and _try_link(src, dest):
         return "LINKED"
     if MODE in ("auto", "move") and _try_rename(src, dest):
@@ -731,7 +754,10 @@ def quarantine(root: Path) -> Path | None:
 def _consumed(handled: set) -> bool:
     """Is this release being used up? True when its files are moved away
     (MODE=move), when the hook will delete it (REMOVE_ON_COMPLETE), or in auto
-    mode when every filed video actually moved (nothing left seeding)."""
+    mode when every filed video actually moved (nothing left seeding). Never
+    while it is being kept to seed: its leftovers go when the torrent does."""
+    if _seeding():
+        return False
     if MODE == "move" or _truthy("REMOVE_ON_COMPLETE"):
         return True
     if MODE == "auto":

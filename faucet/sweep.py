@@ -159,8 +159,18 @@ def run(dry: bool = False, settle_min: int | None = None) -> dict:
     if not items:
         return {"swept": 0, "failed": 0, "skipped": 0}
 
+    # releases already filed and kept to seed stay here until their goal is met
+    try:
+        from . import seeding
+        seeding_names = seeding.names() if seeding.active() else set()
+    except Exception:                            # noqa: BLE001 - the DB may be unreachable
+        seeding, seeding_names = None, set()
+
     swept = skipped_active = skipped_novideo = skipped_excluded = failed = 0
     for item in items:
+        if item.name in seeding_names:
+            log.debug("SKIP (seeding, already filed): %s", item.name)
+            continue
         reason = _is_excluded(item)
         if reason:
             skipped_excluded += 1
@@ -182,6 +192,8 @@ def run(dry: bool = False, settle_min: int | None = None) -> dict:
         # suspicious payload quarantined (the sweep never revisits _failed/)
         if rc in (0, 4, 5):
             swept += 1
+            if rc == 0 and not dry and seeding is not None and seeding.adopt(item.name):
+                seeding_names.add(item.name)
         else:
             failed += 1
             log.warning("sort returned rc=%d for %s", rc, item.name)
