@@ -2193,6 +2193,8 @@ def api_plex():
     out = {"configured": plex.enabled(), "url": plex.settings()[0], "ok": None,
            "sections": [], "pairs": [], "scans": plex.recent_scans(),
            "watched": plex.watched_status()}
+    from . import watchlist
+    out["watchlist"] = watchlist.status()
     if not plex.enabled():
         return out
     t = plex.test()
@@ -2209,6 +2211,32 @@ def api_plex():
                              "section_title": lk.get("section_title"), "plex_path": lk.get("plex_path"),
                              "auto": bool(lk.get("auto", 1)), "set": bool(lk)})
     return out
+
+
+class WatchlistToggle(BaseModel):
+    on: bool
+
+
+@app.put("/api/plex/watchlist")
+def api_plex_watchlist_toggle(body: WatchlistToggle):
+    """Switch watchlist sync on or off. Turning it on does nothing until the
+    next tick (or Sync now)."""
+    from . import watchlist
+    watchlist.set_enabled(body.on)
+    return watchlist.status()
+
+
+@app.post("/api/plex/watchlist/sync")
+def api_plex_watchlist_sync():
+    """Read the Plex watchlist now and start monitoring what's new on it."""
+    from . import plex, watchlist
+    if not plex.enabled():
+        raise HTTPException(400, "Connect Plex first.")
+    try:
+        out = watchlist.sync()
+    except plex.PlexError as e:
+        raise HTTPException(502, f"Couldn't read the watchlist: {e}")
+    return {**out, **watchlist.status()}
 
 
 @app.post("/api/plex/watched/sync")

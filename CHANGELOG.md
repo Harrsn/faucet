@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.13.0 — 2026-12-27
+
+### Added
+
+- **Plex watchlist sync** (Settings → Integrations → Plex → *Watchlist*).
+  Switch on *Monitor what I add to my Plex watchlist* and bookmarking a
+  title in any Plex app makes Faucet monitor it, as if it had been added
+  here. Off until switched on; *Sync now* reads the list on demand either
+  way.
+  - It is the watchlist of the Plex account the token belongs to, read from
+    plex.tv (so Faucet needs outbound internet for it).
+  - Each title is acted on once: remove it from Faucet while it's still
+    bookmarked and it isn't added again.
+  - Up to 10 titles are added per pass (`WATCHLIST_MAX_PER_SYNC`), so a long
+    existing watchlist arrives over a few checks, not all at once.
+  - Titles are matched by TMDb id, falling back to the item's Plex metadata
+    and then a title-and-year search; anything unmatched is counted and
+    left alone. A failed read is shown in Settings and never stops a tick.
+  - `PUT /api/plex/watchlist`, `POST /api/plex/watchlist/sync`; `watchlist`
+    on `GET /api/plex`.
+
 ## 2.12.0 — 2026-12-27
 
 ### Added
