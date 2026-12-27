@@ -42,6 +42,7 @@ SESSION_DAYS = int(os.environ.get("SESSION_DAYS", "30"))
 MAX_FAILED = int(os.environ.get("LOGIN_ACCOUNT_MAX_FAILED", "50"))
 LOCK_MINUTES = int(os.environ.get("LOGIN_LOCK_MINUTES", "15"))
 RESET_TOKEN_HOURS = 24
+SEEN_EVERY = 300        # seconds between "last active" updates for one session
 # One message for every kind of "slow down", so the response never reveals
 # whether a username exists.
 LOCKED = "Too many attempts. Try again later."
@@ -331,9 +332,57 @@ def session_user(signed_cookie: str | None) -> dict | None:
             c.execute("DELETE FROM sessions WHERE id=?", (token,))
             return None
         u = c.execute("SELECT * FROM users WHERE id=?", (s["user_id"],)).fetchone()
+        if u and u["status"] == "active":
+            # "last active", to the nearest few minutes: one write per session
+            # per SEEN_EVERY, not one per request
+            now = _now()
+            seen = s["last_seen"] if "last_seen" in s.keys() else None
+            if not seen or seen < _iso(now - timedelta(seconds=SEEN_EVERY)):
+                c.execute("UPDATE sessions SET last_seen=? WHERE id=?", (_iso(now), token))
     if not u or u["status"] != "active":
         return None
     return dict(u)
+
+
+def _public_id(token: str) -> str:
+    """What the browser is shown for a session: enough to name it in a
+    'sign out' call, useless as a credential (the token itself never leaves
+    the server unsigned)."""
+    import hashlib
+    return hashlib.sha256(("session:" + token).encode()).hexdigest()[:20]
+
+
+def list_sessions(user_id: int, current_cookie: str | None = None) -> list[dict]:
+    """A user's live sessions, most recently used first."""
+    cur = unsign_token(current_cookie) if current_cookie else None
+    now = _iso(_now())
+    with db.connect() as c:
+        rows = c.execute("SELECT * FROM sessions WHERE user_id=? AND "
+                         "(expires_ts IS NULL OR expires_ts >= ?)", (user_id, now)).fetchall()
+    out = [{"id": _public_id(r["id"]), "created_ts": r["created_ts"],
+            "last_seen": (r["last_seen"] if "last_seen" in r.keys() else None) or r["created_ts"],
+            "expires_ts": r["expires_ts"], "ip": r["ip"] or "", "user_agent": r["user_agent"] or "",
+            "current": r["id"] == cur} for r in rows]
+    # this device first, then most recently used
+    return sorted(out, key=lambda s: (s["current"], s["last_seen"] or ""), reverse=True)
+
+
+def revoke_session(user_id: int, public_id: str) -> bool:
+    """End one of a user's sessions, named by its public id."""
+    with db.connect() as c:
+        for r in c.execute("SELECT id FROM sessions WHERE user_id=?", (user_id,)).fetchall():
+            if secrets.compare_digest(_public_id(r["id"]), public_id or ""):
+                c.execute("DELETE FROM sessions WHERE id=?", (r["id"],))
+                return True
+    return False
+
+
+def revoke_other_sessions(user_id: int, current_cookie: str | None) -> int:
+    """End every session of a user's except the one making the call."""
+    cur = unsign_token(current_cookie) if current_cookie else None
+    with db.connect() as c:
+        return c.execute("DELETE FROM sessions WHERE user_id=? AND id != ?",
+                         (user_id, cur or "")).rowcount
 
 
 def destroy_session(signed_cookie: str | None) -> None:
@@ -345,9 +394,9 @@ def destroy_session(signed_cookie: str | None) -> None:
             c.execute("DELETE FROM sessions WHERE id=?", (token,))
 
 
-def revoke_user_sessions(user_id: int) -> None:
+def revoke_user_sessions(user_id: int) -> int:
     with db.connect() as c:
-        c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        return c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,)).rowcount
 
 
 # ── password reset tokens (admin-generated now, emailable later) ─────────────
@@ -361,6 +410,12 @@ def create_reset_token(user_id: int) -> str:
             "VALUES (?,?,?,?)",
             (token, user_id, _iso(now), _iso(now + timedelta(hours=RESET_TOKEN_HOURS))))
     return token
+
+
+def reset_token_user(token: str) -> int | None:
+    with db.connect() as c:
+        r = c.execute("SELECT user_id FROM reset_tokens WHERE token=?", (token,)).fetchone()
+    return r["user_id"] if r else None
 
 
 def consume_reset_token(token: str, new_password: str) -> str | None:

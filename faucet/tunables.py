@@ -96,6 +96,8 @@ _SPEC = [
     ("HISTORY_DAYS", "maintenance", "Retention", "Keep history for", "int", 365, 7, 3650, "days", "", None),
     ("HISTORY_FAILED_DAYS", "maintenance", "Retention", "Keep failed grabs for", "int", 14, 1, 365, "days", "", None),
     ("HUNT_LOG_DAYS", "maintenance", "Retention", "Keep hunt logs for", "int", 14, 1, 365, "days", "", None),
+    ("AUDIT_DAYS", "maintenance", "Retention", "Keep the security log for", "int", 180, 7, 3650, "days",
+     "Sign-ins and account changes (Settings → Users).", None),
     ("INDEXER_STATS_DAYS", "maintenance", "Retention", "Keep indexer statistics for", "int", 7, 1, 90, "days", "", None),
     ("INDEXER_PROBE_HOURS", "maintenance", "Indexers", "Probe every indexer every", "int", 24, 1, 168, "h", "", None),
 ]

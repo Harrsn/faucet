@@ -1,15 +1,37 @@
 // Account & security: two-factor sign-in (authenticator codes + recovery
 // codes) and password. Admins without two-factor land here until it's on.
 import { api } from "../api.js";
-import { html, mount, raw } from "../dom.js";
+import { ago, html, mount, raw } from "../dom.js";
 import { confirmDialog, openModal } from "../ui/modal.js";
 import { toast } from "../ui/toast.js";
 import * as wa from "../webauthn.js";
 
 export const title = "Account";
 
+const ACTIVITY = {
+  "auth.login": "Signed in", "auth.login_failed": "Failed sign-in", "auth.mfa_failed": "Wrong two-factor code",
+  "auth.password_changed": "Password changed", "auth.password_reset": "Password reset",
+  "mfa.enabled": "Two-factor turned on", "mfa.disabled": "Two-factor turned off", "mfa.reset": "Two-factor reset by an admin",
+  "passkey.added": "Passkey added", "passkey.removed": "Passkey removed",
+  "session.revoked": "A session was signed out", "session.revoked_others": "Other sessions signed out",
+  "session.revoked_all": "Signed out everywhere by an admin",
+};
+
+// "Chrome on Windows" from a user-agent string: a label, not a fingerprint
+export function device(ua) {
+  const u = String(ua || "");
+  if (!u) return "Unknown device";
+  const browser = /Edg\//.test(u) ? "Edge" : /OPR\//.test(u) ? "Opera" : /Firefox\//.test(u) ? "Firefox"
+    : /Chrome\//.test(u) ? "Chrome" : /Safari\//.test(u) ? "Safari" : /curl|python|okhttp/i.test(u) ? "A script" : "A browser";
+  const os = /iPhone|iPad|iPod/.test(u) ? "iOS" : /Android/.test(u) ? "Android" : /Windows/.test(u) ? "Windows"
+    : /Mac OS X|Macintosh/.test(u) ? "macOS" : /CrOS/.test(u) ? "ChromeOS" : /Linux/.test(u) ? "Linux" : "";
+  return os ? `${browser} on ${os}` : browser;
+}
+
 export async function render(el, ctx) {
-  const [s, pk] = await Promise.all([api.get("/api/me/2fa"), api.get("/api/me/passkeys")]);
+  const [s, pk, ss] = await Promise.all([api.get("/api/me/2fa"), api.get("/api/me/passkeys"),
+    // not answered for an admin who hasn't set two-factor up yet
+    api.get("/api/me/sessions").catch(() => ({ sessions: [], activity: [] }))]);
   const left = sessionStorage.getItem("faucet-recovery-left");
   sessionStorage.removeItem("faucet-recovery-left");
   mount(el, html`<div class="page" style="max-width:860px">
@@ -52,9 +74,33 @@ export async function render(el, ctx) {
       </form>
       <p class="muted" style="margin:0;font-size:12.5px">Changing it signs out your other devices.</p>
     </section>
+
+    ${ss.sessions.length ? html`<section class="panel stack" aria-labelledby="ss-h">
+      <div class="integ-h"><h3 id="ss-h">Where you're signed in</h3>
+        ${ss.sessions.length > 1 ? html`<button class="btn line" type="button" data-ssothers>Sign out everywhere else</button>` : ""}</div>
+      <p class="muted" style="margin:0">Each browser or device that's signed in to your account. Don't recognise one? Sign it out, then change your password.</p>
+      <div class="pk-list">${ss.sessions.map((x) => html`<div class="pk-row">
+          <span class="fname"><b>${device(x.user_agent)}${x.current ? html` <span class="tagpill good">this device</span>` : ""}</b>
+            <span class="muted">${x.ip || "unknown address"} · signed in ${ago(x.created_ts)} · last active ${ago(x.last_seen)}</span></span>
+          ${x.current ? "" : html`<span class="acts"><button class="btn line small" type="button" data-ssdel="${x.id}">Sign out</button></span>`}</div>`)}</div>
+      ${ss.activity.length ? html`<details class="more"><summary>Recent activity on your account</summary>
+        <div class="pk-list" style="margin-top:10px">${ss.activity.map((e) => html`<div class="pk-row">
+          <span class="fname"><b>${ACTIVITY[e.action] || e.action}</b>
+            <span class="muted">${new Date(e.ts).toLocaleString()}${e.ip ? ` · ${e.ip}` : ""}${e.detail ? ` · ${e.detail}` : ""}</span></span></div>`)}</div></details>` : ""}
+    </section>` : ""}
   </div>`);
 
   const again = () => render(el, ctx);
+  const others = el.querySelector("[data-ssothers]");
+  if (others) others.addEventListener("click", async () => {
+    if (!await confirmDialog("Sign out everywhere else?", "Every other browser and device is signed out. This one stays signed in.", "Sign out the others", true)) return;
+    try { const r = await api.post("/api/me/sessions/revoke-others"); toast(`Signed out ${r.revoked} other session${r.revoked === 1 ? "" : "s"}.`); again(); }
+    catch (err) { toast(err.message, "err"); }
+  });
+  el.querySelectorAll("[data-ssdel]").forEach((b) => b.addEventListener("click", async () => {
+    try { await api.del(`/api/me/sessions/${b.dataset.ssdel}`); toast("Signed out."); again(); }
+    catch (err) { toast(err.message, "err"); }
+  }));
   el.querySelector("[data-setup]").addEventListener("click", () => setup(ctx, again));
   const codes = el.querySelector("[data-codes]");
   if (codes) codes.addEventListener("click", () => withPassword("New recovery codes", "Your old codes stop working.", async (password, close) => {

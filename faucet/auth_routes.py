@@ -71,6 +71,22 @@ def _secure_request(request: Request) -> bool:
     return netutil.is_https(request)
 
 
+def _ip(request: Request) -> str:
+    from . import netutil
+    return netutil.client_ip(request)
+
+
+def _audit(action: str, request: Request, actor: dict | None = None,
+           target: dict | None = None, detail: str = "") -> None:
+    """One line in the security log (faucet.audit)."""
+    from . import audit
+    audit.record(action, actor=actor, target=target, detail=detail, ip=_ip(request))
+
+
+def _target(uid: int) -> dict:
+    return auth.get_user(uid) or {"id": uid, "username": f"#{uid}"}
+
+
 def _retry_after(seconds: float) -> HTTPException:
     import math
     return HTTPException(429, auth.LOCKED,
@@ -83,6 +99,7 @@ class RegisterIn(BaseModel):
     username: str
     password: str
     email: str | None = None
+    invite: str | None = None
 
 
 class LoginIn(BaseModel):
@@ -190,6 +207,9 @@ def admin_set_libraries(uid: int, body: LibraryAccessBody, request: Request,
         raise HTTPException(404, "No such user")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    _audit("user.libraries", request, admin, _target(uid),
+           "every library" if not body.libraries else f"{len(body.libraries)} librar"
+           f"{'y' if len(body.libraries) == 1 else 'ies'}")
     return {"status": "ok"}
 
 
@@ -204,6 +224,7 @@ def admin_reset_mfa(uid: int, request: Request, admin: dict = Depends(require_ad
     mfa.disable(uid)
     passkeys.remove_all(uid)          # a lost phone took its passkeys with it
     log.info("two-factor sign-in reset for user %s by %s", uid, admin["username"])
+    _audit("mfa.reset", request, admin, _target(uid), "two-factor and passkeys removed by an admin")
     return {"status": "ok"}
 
 
@@ -215,6 +236,7 @@ def admin_set_autoapprove(uid: int, request: Request, enabled: int,
     with _db.connect() as c:
         c.execute("UPDATE users SET can_autoapprove=? WHERE id=?",
                   (1 if enabled else 0, uid))
+    _audit("user.autoapprove", request, admin, _target(uid), "on" if enabled else "off")
     return {"status": "ok"}
 
 
@@ -302,7 +324,9 @@ async def admin_link_movie_file(movie_id: int, request: Request,
 def auth_me(request: Request):
     u = current_user(request)
     if not u:
-        return {"authenticated": False, "setup_needed": auth.user_count() == 0}
+        from . import invites
+        return {"authenticated": False, "setup_needed": auth.user_count() == 0,
+                "registration_open": invites.registration_open()}
     from . import mfa
     on = mfa.enabled(u["id"])
     return {"authenticated": True, "user": {
@@ -319,16 +343,54 @@ def auth_register(body: RegisterIn, request: Request):
     if wait:
         raise _retry_after(wait)
     netutil.register_hit(ip)
-    uid, err = auth.create_user(body.username, body.password, body.email)
+    from . import invites
+    first_run = auth.user_count() == 0
+    invite = None
+    if body.invite and not first_run:
+        invite = invites.claim(body.invite)
+        if not invite:
+            raise HTTPException(400, "That invite link isn't valid any more. Ask for a new one.")
+    elif not first_run and not invites.registration_open():
+        raise HTTPException(403, "Sign-ups are closed. Ask the admin for an invite link.")
+    # an invited account is in straight away; anyone else waits for approval
+    uid, err = auth.create_user(body.username, body.password, body.email,
+                                status="active" if invite else "pending")
     if err:
+        if invite:
+            invites.release(invite["id"])       # the link wasn't used after all
         raise HTTPException(400, err)
-    first = (auth.get_user(uid) or {}).get("role") == "admin"
+    user = auth.get_user(uid) or {}
+    first = user.get("role") == "admin"
     # first user is auto-admin+active; others are pending
     if first:
+        _audit("auth.register", request, user, detail="first account (admin)")
         return {"status": "ok", "admin_created": True,
                 "message": "Admin account created. You can log in now."}
+    if invite:
+        invites.apply(invite, uid)
+        _audit("invite.used", request, user, detail=invite.get("note") or f"invite #{invite['id']}")
+        return {"status": "ok", "invited": True,
+                "message": "Account created. You can sign in now."}
+    _audit("auth.register", request, user, detail="waiting for approval")
     return {"status": "ok", "pending": True,
             "message": "Account created and awaiting admin approval."}
+
+
+class InviteCheckIn(BaseModel):
+    token: str
+
+
+@router.post("/api/auth/invite/check")
+def auth_invite_check(body: InviteCheckIn, request: Request):
+    """Is this invite link still good? (So the sign-up page can say so before
+    someone fills the form in.) Throttled like registration."""
+    from . import invites, netutil
+    if netutil.register_blocked(_ip(request)):
+        return {"valid": False}
+    ok = invites.usable(body.token)
+    if not ok:
+        netutil.register_hit(_ip(request))       # guessing tokens uses up sign-up attempts
+    return {"valid": ok}
 
 
 @router.post("/api/auth/login")
@@ -345,6 +407,9 @@ def auth_login(body: LoginIn, request: Request, response: Response):
         if err == "Invalid username or password.":
             netutil.login_failed(ip, body.username)
             log.warning("failed login for %r from %s", body.username[:60], ip)
+            known = auth.get_user_by_name(body.username)
+            if known:                           # made-up usernames aren't logged: that's just noise
+                _audit("auth.login_failed", request, None, known, "wrong password")
         raise HTTPException(401, err)
     from . import mfa
     if mfa.enabled(user["id"]) and request.headers.get("x-faucet-auth") != "2":
@@ -359,6 +424,7 @@ def auth_login(body: LoginIn, request: Request, response: Response):
     ua = request.headers.get("user-agent", "")
     signed = auth.create_session(user["id"], ip, ua)
     _set_session_cookies(response, signed, _secure_request(request))
+    _audit("auth.login", request, user, detail="password")
     return {"status": "ok", "user": {"username": user["username"], "role": user["role"]},
             "mfa_setup_required": mfa.required_for(user)}
 
@@ -392,12 +458,15 @@ def auth_login_mfa(body: MfaLoginIn, request: Request, response: Response):
         netutil.login_failed(ip, user["username"])
         netutil.mfa_ticket_failed(body.ticket)
         auth.note_failure(user["id"])           # counts toward the account lock
+        _audit("auth.mfa_failed", request, None, user, "wrong two-factor code")
         log.warning("wrong two-factor code for %r from %s", user["username"][:60], ip)
         raise HTTPException(401, "That code didn't work. Codes change every 30 seconds.")
     netutil.login_succeeded(ip, user["username"])
     auth.clear_failures(user["id"])
     signed = auth.create_session(user["id"], ip, request.headers.get("user-agent", ""))
     _set_session_cookies(response, signed, _secure_request(request))
+    _audit("auth.login", request, user,
+           detail="password + recovery code" if kind == "recovery" else "password + code")
     left = mfa.status(user["id"])["recovery_left"]
     return {"status": "ok", "user": {"username": user["username"], "role": user["role"]},
             "used": kind, "recovery_left": left}
@@ -441,6 +510,7 @@ def auth_passkey(body: PasskeyLoginIn, request: Request, response: Response):
     netutil.login_succeeded(ip, user["username"])
     signed = auth.create_session(user["id"], ip, request.headers.get("user-agent", ""))
     _set_session_cookies(response, signed, _secure_request(request))
+    _audit("auth.login", request, user, detail="passkey")
     from . import mfa
     return {"status": "ok", "user": {"username": user["username"], "role": user["role"]},
             "mfa_setup_required": mfa.required_for(user) and not mfa.enabled(user["id"])}
@@ -485,6 +555,7 @@ def me_passkey_add(body: PasskeyAddIn, request: Request, user: dict = Depends(re
         log.warning("passkey registration failed for %s: %s", user["username"], e)
         raise HTTPException(400, "Your device's answer didn't check out — try again.")
     log.info("passkey %r added for %s", out["name"], user["username"])
+    _audit("passkey.added", request, user, detail=out["name"])
     return out
 
 
@@ -508,6 +579,7 @@ def me_passkey_remove(pid: int, request: Request, user: dict = Depends(require_u
     if not passkeys.remove(user["id"], pid):
         raise HTTPException(404, "No such passkey")
     log.info("passkey %s removed by %s", pid, user["username"])
+    _audit("passkey.removed", request, user)
     return {"status": "ok"}
 
 
@@ -547,6 +619,7 @@ def me_mfa_enable(body: MfaEnableIn, request: Request, user: dict = Depends(requ
     if codes is None:
         raise HTTPException(400, "That code didn't match — check the time on your phone and try the next one.")
     log.info("two-factor sign-in enabled for %s", user["username"])
+    _audit("mfa.enabled", request, user)
     return {"enabled": True, "recovery_codes": codes}
 
 
@@ -572,11 +645,15 @@ def me_mfa_disable(body: MfaPasswordIn, request: Request, user: dict = Depends(r
         raise HTTPException(400, "Password is incorrect.")
     mfa.disable(user["id"])
     log.info("two-factor sign-in disabled by %s", user["username"])
+    _audit("mfa.disabled", request, user)
     return {"enabled": False}
 
 
 @router.post("/api/auth/logout")
 def auth_logout(request: Request, response: Response):
+    who = current_user(request)
+    if who:
+        _audit("auth.logout", request, who)
     auth.destroy_session(request.cookies.get(auth.SESSION_COOKIE))
     response.delete_cookie(auth.SESSION_COOKIE, path="/")
     response.delete_cookie(CSRF_COOKIE, path="/")
@@ -597,15 +674,128 @@ def auth_change_password(body: ChangePwIn, request: Request, response: Response,
     ip = netutil.client_ip(request)
     signed = auth.create_session(user["id"], ip, request.headers.get("user-agent", ""))
     _set_session_cookies(response, signed, _secure_request(request))
+    _audit("auth.password_changed", request, user, detail="other devices signed out")
     return {"status": "ok"}
 
 
 @router.post("/api/auth/reset/consume")
-def auth_reset_consume(body: ResetConsumeIn):
+def auth_reset_consume(body: ResetConsumeIn, request: Request):
+    uid = auth.reset_token_user(body.token)
     err = auth.consume_reset_token(body.token, body.new_password)
     if err:
         raise HTTPException(400, err)
+    if uid:
+        _audit("auth.password_reset", request, None, _target(uid), "set with a reset link")
     return {"status": "ok"}
+
+
+# ── where you're signed in ──────────────────────────────────────────────────
+
+@router.get("/api/me/sessions")
+def me_sessions(request: Request, user: dict = Depends(require_user)):
+    """This account's live sessions (this device first) and its recent
+    sign-in activity."""
+    from . import audit
+    return {"sessions": auth.list_sessions(user["id"], request.cookies.get(auth.SESSION_COOKIE)),
+            "activity": [{k: e[k] for k in ("ts", "action", "detail", "ip")}
+                         for e in audit.recent(25, user_id=user["id"])]}
+
+
+@router.post("/api/me/sessions/revoke-others")
+def me_sessions_revoke_others(request: Request, user: dict = Depends(require_user)):
+    verify_csrf(request)
+    n = auth.revoke_other_sessions(user["id"], request.cookies.get(auth.SESSION_COOKIE))
+    _audit("session.revoked_others", request, user, detail=f"{n} other session{'' if n == 1 else 's'}")
+    return {"status": "ok", "revoked": n}
+
+
+@router.delete("/api/me/sessions/{sid}")
+def me_session_revoke(sid: str, request: Request, user: dict = Depends(require_user)):
+    verify_csrf(request)
+    if not auth.revoke_session(user["id"], sid):
+        raise HTTPException(404, "No such session")
+    _audit("session.revoked", request, user)
+    return {"status": "ok"}
+
+
+@router.post("/api/admin/users/{uid}/sessions/revoke")
+def admin_revoke_sessions(uid: int, request: Request, admin: dict = Depends(require_admin)):
+    """Sign a user out everywhere (a lost or shared device)."""
+    verify_csrf(request)
+    if not auth.get_user(uid):
+        raise HTTPException(404, "No such user")
+    n = auth.revoke_user_sessions(uid)
+    _audit("session.revoked_all", request, admin, _target(uid),
+           f"{n} session{'' if n == 1 else 's'} ended by an admin")
+    return {"status": "ok", "revoked": n}
+
+
+# ── sign-ups, invites and the security log (admin) ──────────────────────────
+
+class RegistrationIn(BaseModel):
+    open: bool
+
+
+class InviteIn(BaseModel):
+    note: str = ""
+    days: int = 7
+    max_uses: int = 1
+    libraries: list[int] | None = None           # None / [] = every library
+    request_tv_library: int | None = None
+    request_movie_library: int | None = None
+    autoapprove: bool = False
+
+
+@router.get("/api/admin/invites")
+def admin_invites(admin: dict = Depends(require_admin)):
+    from . import invites
+    return {"registration_open": invites.registration_open(), "invites": invites.list_all()}
+
+
+@router.put("/api/admin/registration")
+def admin_set_registration(body: RegistrationIn, request: Request,
+                           admin: dict = Depends(require_admin)):
+    verify_csrf(request)
+    from . import invites
+    invites.set_registration_open(body.open)
+    _audit("settings.registration", request, admin, {},
+           "open: anyone can request an account" if body.open else "closed: invite only")
+    return {"registration_open": invites.registration_open()}
+
+
+@router.post("/api/admin/invites")
+def admin_invite_create(body: InviteIn, request: Request, admin: dict = Depends(require_admin)):
+    """Create an invite. The link's token is in this response and nowhere
+    else: only its hash is stored."""
+    verify_csrf(request)
+    from . import invites
+    try:
+        iid, token = invites.create(admin, body.note, body.days, body.max_uses, body.libraries,
+                                    body.request_tv_library, body.request_movie_library,
+                                    body.autoapprove)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _audit("invite.created", request, admin, {},
+           f"{body.note.strip()[:80] or f'invite #{iid}'} · {body.max_uses} use"
+           f"{'' if body.max_uses == 1 else 's'}, {body.days} day{'' if body.days == 1 else 's'}")
+    return {"status": "ok", "id": iid, "token": token, "path": f"/register?invite={token}"}
+
+
+@router.delete("/api/admin/invites/{iid}")
+def admin_invite_revoke(iid: int, request: Request, admin: dict = Depends(require_admin)):
+    verify_csrf(request)
+    from . import invites
+    inv = invites.get(iid)
+    if not inv or not invites.revoke(iid):
+        raise HTTPException(404, "No such invite")
+    _audit("invite.revoked", request, admin, {}, inv.get("note") or f"invite #{iid}")
+    return {"status": "ok"}
+
+
+@router.get("/api/admin/audit")
+def admin_audit(limit: int = 200, q: str = "", admin: dict = Depends(require_admin)):
+    from . import audit
+    return {"events": audit.recent(limit, q[:100])}
 
 
 # ── admin user management ───────────────────────────────────────────────────
@@ -619,10 +809,13 @@ def admin_users(admin: dict = Depends(require_admin)):
 def admin_create_user(body: AdminCreateIn, request: Request,
                       admin: dict = Depends(require_admin)):
     verify_csrf(request)
+    if body.role not in ("admin", "user") or body.status not in ("pending", "active", "disabled"):
+        raise HTTPException(400, "Unknown role or status.")
     uid, err = auth.create_user(body.username, body.password, body.email,
                                 role=body.role, status=body.status)
     if err:
         raise HTTPException(400, err)
+    _audit("user.created", request, admin, _target(uid), f"{body.role}, {body.status}")
     return {"status": "ok", "id": uid}
 
 
@@ -633,6 +826,7 @@ def admin_set_status(uid: int, request: Request, status: str,
     if uid == admin["id"] and status != "active":
         raise HTTPException(400, "You can't disable your own account.")
     auth.set_status(uid, status)
+    _audit("user.status", request, admin, _target(uid), status)
     return {"status": "ok"}
 
 
@@ -643,6 +837,7 @@ def admin_set_role(uid: int, request: Request, role: str,
     if uid == admin["id"] and role != "admin":
         raise HTTPException(400, "You can't remove your own admin role.")
     auth.set_role(uid, role)
+    _audit("user.role", request, admin, _target(uid), role)
     return {"status": "ok"}
 
 
@@ -651,6 +846,7 @@ def admin_reset_password(uid: int, request: Request,
                          admin: dict = Depends(require_admin)):
     verify_csrf(request)
     token = auth.create_reset_token(uid)
+    _audit("user.reset_link", request, admin, _target(uid), "password reset link created")
     # returned to the admin to hand off (email delivery comes later)
     return {"status": "ok", "token": token,
             "reset_path": f"/reset?token={token}"}
@@ -662,5 +858,7 @@ def admin_delete_user(uid: int, request: Request,
     verify_csrf(request)
     if uid == admin["id"]:
         raise HTTPException(400, "You can't delete your own account.")
+    gone = _target(uid)
     auth.delete_user(uid)
+    _audit("user.deleted", request, admin, gone)
     return {"status": "ok"}

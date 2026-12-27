@@ -99,10 +99,10 @@ def request_library(user: dict | None, kind: str) -> int | None:
     return None
 
 
-def set_access(user_id: int, library_ids: list[int] | None,
-               request_tv: int | None, request_movie: int | None) -> None:
-    """Limit a member to these libraries (None or [] = all) and choose where
-    their requests go. Validates every id against the libraries table."""
+def check(library_ids: list[int] | None, request_tv: int | None,
+          request_movie: int | None) -> list[int]:
+    """Validate a library-access choice against the libraries table; the
+    sorted, de-duplicated ids ([] = every library). Raises ValueError."""
     from . import libraries
     known = {lib["id"]: lib for lib in libraries.all_libraries()}
     ids = sorted({int(i) for i in (library_ids or [])})
@@ -115,6 +115,14 @@ def set_access(user_id: int, library_ids: list[int] | None,
                              f"{'TV' if kind == 'tv' else 'Movies'} library")
         if value is not None and ids and value not in ids:
             raise ValueError("requests can only go to a library the user can see")
+    return ids
+
+
+def set_access(user_id: int, library_ids: list[int] | None,
+               request_tv: int | None, request_movie: int | None) -> None:
+    """Limit a member to these libraries (None or [] = all) and choose where
+    their requests go. Validates every id against the libraries table."""
+    ids = check(library_ids, request_tv, request_movie)
     with db.connect() as c:
         if not c.execute("SELECT 1 FROM users WHERE id=?", (user_id,)).fetchone():
             raise LookupError("no such user")
