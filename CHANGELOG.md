@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.11.0 — 2026-12-27
+
+### Added
+
+- **Collections.** A movie that belongs to a TMDb collection shows it on its
+  page: every film in release order, which are on disk, which are wanted and
+  which aren't here, each one that is here linking to its own page. Admins
+  get *Monitor the other N*, which monitors the missing films (ones not
+  released yet included) with the same quality profile. Members only learn
+  about films in libraries they can see. A TMDb outage leaves the strip
+  off rather than breaking the page. `GET /api/movies/collections/{id}`,
+  `POST /api/movies/collections/{id}/monitor`; `collection` on the movie
+  detail response.
+
 ## 2.10.0 — 2026-12-27
 
 ### Added

@@ -2466,6 +2466,30 @@ def api_movies_add(m: MovieAdd):
     return {"status": "ok", "id": mid}
 
 
+class CollectionMonitor(BaseModel):
+    profile_id: int | None = None
+
+
+@app.get("/api/movies/collections/{cid}")
+def api_collection(cid: int, request: _Request):
+    """A TMDb collection with what's here. Members only learn about the
+    movies in libraries they can see."""
+    from . import access, movies as movies_mod
+    col = movies_mod.collection_view(cid, access.visible_movie_ids(_user(request)))
+    if not col:
+        raise HTTPException(404, "Collection not found")
+    return col
+
+
+@app.post("/api/movies/collections/{cid}/monitor")
+def api_collection_monitor(cid: int, body: CollectionMonitor | None = None):
+    """Monitor the movies of a collection that aren't monitored yet."""
+    from . import movies as movies_mod
+    if not tmdbmod.collection(cid):
+        raise HTTPException(404, "Collection not found")
+    return movies_mod.monitor_collection(cid, body.profile_id if body else None)
+
+
 @app.get("/api/movies/{mid}/detail")
 def api_movie_detail(mid: int, request: _Request):
     _guard_title(request, "movie", mid)
@@ -2488,6 +2512,16 @@ def api_movie_detail(mid: int, request: _Request):
     from . import plex as _plex
     m = out.get("movie") or {}
     out["watched"] = _plex.watched_movie(m["tmdb_id"]) if m.get("tmdb_id") else None
+    out["collection"] = None
+    if m.get("tmdb_id"):
+        try:
+            from . import access
+            ref = tmdbmod.collection_of(m["tmdb_id"])
+            col = movies_mod.collection_view(ref["id"], access.visible_movie_ids(user)) if ref else {}
+            if col and col["total"] > 1:
+                out["collection"] = col
+        except Exception as e:                   # noqa: BLE001 - never break the page over TMDb
+            log.debug("collection lookup failed for movie %s: %s", mid, e)
     if user.get("role") == "admin":
         out["save_to"] = _save_to("movie", mid, out["movie"].get("library_id"))
     return out
