@@ -20,6 +20,7 @@ Env:
   LOGIN_IP_MAX_FAILED   failed logins per IP, any username (default 20)
   LOGIN_LOCK_MINUTES    the window, and how long a throttle lasts (default 15)
   REGISTER_IP_MAX       registrations per IP per hour (default 5)
+  MFA_TICKET_MAX_FAILED wrong two-factor codes per password step (default 5)
 """
 from __future__ import annotations
 
@@ -201,6 +202,21 @@ def login_failed(ip: str, username: str) -> None:
 
 def login_succeeded(ip: str, username: str) -> None:
     _throttle.clear(f"pair:{ip}:{(username or '').strip().lower()}")
+
+
+def _ticket_key(ticket: str) -> str:
+    import hashlib
+    return "mfa:" + hashlib.sha256((ticket or "").encode()).hexdigest()[:32]
+
+
+def mfa_ticket_blocked(ticket: str) -> bool:
+    """A two-factor ticket (issued by the password step, good for 5 minutes)
+    has used up its wrong guesses."""
+    return _throttle.blocked_for(_ticket_key(ticket), _int("MFA_TICKET_MAX_FAILED", 5), 600.0) > 0
+
+
+def mfa_ticket_failed(ticket: str) -> None:
+    _throttle.hit(_ticket_key(ticket), 600.0)
 
 
 def register_blocked(ip: str) -> float:

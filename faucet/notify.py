@@ -69,13 +69,15 @@ def _ntfy(url: str, title: str, body: str):
 def _gotify(url: str, title: str, body: str):
     rest = url[len("gotify://"):]
     host, _, token = rest.rpartition("/")
-    requests.post(f"https://{host}/message?token={token}",
-                  json={"title": title, "message": body, "priority": 5},
-                  timeout=_TIMEOUT)
+    r = requests.post(f"https://{host}/message?token={token}",
+                      json={"title": title, "message": body, "priority": 5},
+                      timeout=_TIMEOUT)
+    r.raise_for_status()
 
 
 def _generic(url: str, title: str, body: str):
-    requests.post(url, json={"title": title, "message": body}, timeout=_TIMEOUT)
+    r = requests.post(url, json={"title": title, "message": body}, timeout=_TIMEOUT)
+    r.raise_for_status()
 
 
 def _dispatch(url: str, title: str, body: str, image: str | None = None):

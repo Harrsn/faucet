@@ -371,3 +371,70 @@ def test_movie_detail_hides_path_from_members(app, monkeypatch):
     assert "path" not in bob.get("/api/movies/1/detail").json()["file"]
     admin = app.client("admin", "adminpass123")
     assert admin.get("/api/movies/1/detail").json()["file"]["path"].endswith("X.mkv")
+
+
+# ── 2.6.1 ───────────────────────────────────────────────────────────────────
+
+def _auth_mod(tmp_path, monkeypatch):
+    import importlib
+    monkeypatch.setenv("EVENTS_FILE", str(tmp_path / "config" / "events.jsonl"))
+    monkeypatch.setenv("SESSION_SECRET", "t")
+    mods = [importlib.reload(importlib.import_module("faucet." + m))
+            for m in ("config", "db", "auth", "auth_routes", "app")]
+    mods[1].init()
+    return mods[2], mods[4]
+
+
+def test_unknown_usernames_cost_a_real_bcrypt_check(tmp_path, monkeypatch):
+    """The placeholder hash for a username that doesn't exist has to be one
+    bcrypt accepts; an invalid one is rejected instantly and response time
+    then says which usernames are real."""
+    import bcrypt
+    auth, _app = _auth_mod(tmp_path, monkeypatch)
+    calls = []
+    real = bcrypt.checkpw
+    monkeypatch.setattr(bcrypt, "checkpw", lambda pw, h: calls.append(h) or real(pw, h))
+    assert auth.authenticate("nobody", "whatever-pass") == (None, "Invalid username or password.")
+    assert len(calls) == 1                      # verified, and it didn't raise:
+    assert real(b"x", calls[0]) is False        # a well-formed hash
+
+
+def test_passwords_longer_than_bcrypt_reads_are_refused_not_500(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    auth, app = _auth_mod(tmp_path, monkeypatch)
+    c = TestClient(app.app)
+    ok = c.post("/api/auth/register", json={"username": "admin", "password": "a" * 72})
+    assert ok.status_code == 200
+    for n, pw in enumerate(("a" * 73, "\U0001F525" * 20)):          # 73 bytes; 80 bytes of emoji
+        r = c.post("/api/auth/register", json={"username": f"u{n}", "password": pw})
+        assert r.status_code == 400 and "72 bytes" in r.json()["detail"], r.text
+    assert auth.set_password(1, "b" * 100) is not None
+
+
+def test_a_long_password_hashed_by_old_bcrypt_still_signs_in(tmp_path, monkeypatch):
+    """bcrypt < 5 hashed only the first 72 bytes; those hashes are still in
+    the database."""
+    import bcrypt
+    auth, _app = _auth_mod(tmp_path, monkeypatch)
+    long_pw = "correct horse battery staple " * 4                    # 116 bytes
+    legacy = bcrypt.hashpw(long_pw.encode()[:72], bcrypt.gensalt(4)).decode()
+    assert auth.verify_password(long_pw, legacy)
+    assert not auth.verify_password("x" + long_pw, legacy)
+
+
+def test_a_rejected_webhook_or_gotify_post_is_a_failure(monkeypatch):
+    import requests
+    from faucet import notify
+
+    class Resp:
+        status_code = 404
+
+        def raise_for_status(self):
+            raise requests.HTTPError("404 Client Error")
+    monkeypatch.setattr(notify.requests, "post", lambda *a, **k: Resp())
+    for url in ("https://example.com/hook", "gotify://push.example/AbCdEf"):
+        try:
+            notify._dispatch(url, "t", "b")
+        except requests.HTTPError:
+            continue
+        raise AssertionError(f"{url}: a 404 was reported as delivered")

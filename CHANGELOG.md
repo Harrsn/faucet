@@ -1,6 +1,42 @@
 # Changelog
 
-## Unreleased (Phase 11)
+## 2.6.1 — 2026-12-27
+
+### Security
+
+- **Sign-in no longer tells real usernames from made-up ones by response
+  time.** A username that doesn't exist was meant to cost the same bcrypt
+  check as a wrong password, but the placeholder hash wasn't a valid one, so
+  bcrypt rejected it instantly: ~5 ms against ~240 ms for a real account. It
+  is now a real hash.
+- **Wrong two-factor codes count against the account.** They only counted
+  against the caller's address, and a correct password reset the account's
+  failure count before every batch of guesses, so the account lock could
+  never trip on them. Now a wrong code counts like a wrong password, the
+  count is cleared only by a completed sign-in, and each password step is
+  good for five wrong codes (`MFA_TICKET_MAX_FAILED`) before the password
+  has to be entered again.
+- **Discover respects library access.** A member limited to some libraries
+  saw the "in library" badge (and the internal id) on titles held in
+  libraries hidden from them.
+- TMDb lookups members can call (`/api/meta/details`, `/api/meta/search`)
+  accept only `tv`, `movie` (and `multi` for search): the kind is part of
+  the cache key, so a free-form one let any member write unlimited cache
+  rows.
+
+### Fixed
+
+- **Passwords longer than 72 bytes returned an error page** on register,
+  change password, reset and "add user": bcrypt 5 (what the pinned
+  dependencies install) raises on them where older versions silently used the first 72 bytes. They are
+  now refused with a clear message, and a long password set before the pin
+  signs in again (it is checked against its first 72 bytes, as it was
+  hashed).
+- **A failed Gotify or webhook notification is reported as failed.** The
+  response status was never checked, so *Send test* said "sent" to a 404.
+- Tests: the file-browser test kept its settings in the default `/config`
+  when the suite ran as root, which broke the next run.
+
 
 ### Added
 

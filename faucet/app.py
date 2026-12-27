@@ -661,26 +661,39 @@ def api_indexers():
 
 
 @app.get("/api/meta/search")
-def api_meta_search(q: str = Query(..., min_length=1), kind: str = Query("multi")):
+def api_meta_search(q: str = Query(..., min_length=1, max_length=200),
+                    kind: str = Query("multi", pattern="^(multi|tv|movie)$")):
     """TMDb title search -> poster results. Empty list if no key configured."""
     return {"enabled": tmdbmod.enabled(), "results": tmdbmod.search(q, kind)}
 
 
 @app.get("/api/meta/details/{media_type}/{tmdb_id}")
 def api_meta_details(media_type: str, tmdb_id: int):
+    # members can call this, and media_type is part of the cache key: left
+    # free-form it let anyone write unlimited cache rows
+    if media_type not in ("tv", "movie"):
+        raise HTTPException(404, "Not found")
     return tmdbmod.details(tmdb_id, media_type)
 
 
 @app.get("/api/meta/discover")
-def api_meta_discover(kind: str = Query("tv"), list_name: str = Query("trending", alias="list")):
+def api_meta_discover(request: _Request, kind: str = Query("tv"),
+                      list_name: str = Query("trending", alias="list")):
     """Browsable TMDb lists for the Discover page. Items already monitored are
-    annotated with their library ids so the UI can badge + deep-link them."""
+    annotated with their library ids so the UI can badge + deep-link them —
+    only for titles in a library this user can see: a member limited to some
+    libraries isn't told what the others hold."""
+    from . import access
     results = tmdbmod.discover(kind, list_name)
+    user = _user(request)
+    vis_series, vis_movies = access.visible_series_ids(user), access.visible_movie_ids(user)
     with db.connect() as c:
         series_ids = {r["tmdb_id"]: r["id"] for r in c.execute(
-            "SELECT tmdb_id, id FROM series")}
+            "SELECT tmdb_id, id FROM series")
+            if vis_series is None or r["id"] in vis_series}
         movie_ids = {r["tmdb_id"]: r["id"] for r in c.execute(
-            "SELECT tmdb_id, id FROM movies")}
+            "SELECT tmdb_id, id FROM movies")
+            if vis_movies is None or r["id"] in vis_movies}
     out = []
     for r in results:
         rr = dict(r)

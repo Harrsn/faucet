@@ -124,3 +124,38 @@ def test_access_validation_and_admin_only(env):
     assert env.admin.put("/api/admin/users/9999/libraries", json={"libraries": None}).status_code == 404
     bob = env.client("bob", "bobpass1234")
     assert bob.put(f"/api/admin/users/{uid}/libraries", json={"libraries": None}).status_code == 403
+
+
+def test_discover_does_not_badge_titles_in_hidden_libraries(env, monkeypatch):
+    _limit(env, "mamaw", [env.ms, env.mm])
+    monkeypatch.setattr(env.m["tmdb"], "enabled", lambda: True)
+    monkeypatch.setattr(env.m["tmdb"], "discover", lambda kind, name: [
+        {"media_type": "tv", "tmdb_id": 1, "title": "Family Guy"},
+        {"media_type": "tv", "tmdb_id": 2, "title": "The Kardashians"},
+        {"media_type": "movie", "tmdb_id": 3, "title": "Dune"},
+        {"media_type": "movie", "tmdb_id": 4, "title": "Speedway"},
+        {"media_type": "tv", "tmdb_id": 99, "title": "Not Here"}])
+
+    def badges(c):
+        return {r["title"]: (r["in_library"], r.get("library_id"))
+                for r in c.get("/api/meta/discover").json()["results"]}
+    assert badges(env.client("mamaw", "mamawpass1234")) == {
+        "Family Guy": (False, None), "The Kardashians": (True, env.k),
+        "Dune": (False, None), "Speedway": (True, env.elvis), "Not Here": (False, None)}
+    full = {"Family Guy": (True, env.fg), "The Kardashians": (True, env.k),
+            "Dune": (True, env.dune), "Speedway": (True, env.elvis), "Not Here": (False, None)}
+    assert badges(env.client("bob", "bobpass1234")) == full
+    assert badges(env.admin) == full
+
+
+def test_tmdb_lookups_take_only_known_kinds(env, monkeypatch):
+    seen = []
+    monkeypatch.setattr(env.m["tmdb"], "details", lambda i, k: seen.append(k) or {})
+    monkeypatch.setattr(env.m["tmdb"], "search", lambda q, k: seen.append(k) or [])
+    bob = env.client("bob", "bobpass1234")
+    assert bob.get("/api/meta/details/tv/1").status_code == 200
+    assert bob.get("/api/meta/details/movie/1").status_code == 200
+    assert bob.get("/api/meta/details/tv-x1/1").status_code == 404
+    assert bob.get("/api/meta/search?q=dune&kind=multi").status_code == 200
+    assert bob.get("/api/meta/search?q=dune&kind=anything").status_code == 422
+    assert seen == ["tv", "movie", "multi"]

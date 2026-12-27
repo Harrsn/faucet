@@ -203,7 +203,9 @@ def _ticket_serializer():
 
 
 def issue_ticket(user_id: int) -> str:
-    return _ticket_serializer().dumps({"u": user_id})
+    # the nonce makes every ticket distinct (two issued in the same second
+    # were identical), so each one's wrong-guess budget is its own
+    return _ticket_serializer().dumps({"u": user_id, "n": secrets.token_hex(8)})
 
 
 def redeem_ticket(ticket: str) -> int | None:

@@ -90,22 +90,47 @@ def unsign_token(signed: str) -> str | None:
 
 # ── password hashing ────────────────────────────────────────────────────────
 
+# bcrypt only ever looks at the first 72 bytes of a password. bcrypt < 5
+# dropped the rest silently; bcrypt 5 raises instead, which turned every
+# longer password into an HTTP 500 at registration and a failed sign-in for
+# anyone whose (truncated) hash already existed.
+BCRYPT_MAX_BYTES = 72
+
+
 def hash_password(plain: str) -> str:
     return bcrypt.hashpw(plain.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(plain: str, pw_hash: str) -> bool:
     try:
-        return bcrypt.checkpw(plain.encode("utf-8"), pw_hash.encode("utf-8"))
+        # truncate exactly as bcrypt < 5 did, so a long password hashed back
+        # then still verifies; new passwords can't be longer (see below)
+        return bcrypt.checkpw(plain.encode("utf-8")[:BCRYPT_MAX_BYTES],
+                              pw_hash.encode("utf-8"))
     except (ValueError, TypeError):
         return False
+
+
+_dummy: str | None = None
+
+
+def _dummy_hash() -> str:
+    """A real bcrypt hash nobody's password matches, verified against when the
+    username doesn't exist so that path costs the same as a wrong password.
+    (The old placeholder wasn't a valid hash: bcrypt rejected it instantly,
+    so unknown usernames answered ~50x faster than real ones.)"""
+    global _dummy
+    if _dummy is None:
+        _dummy = hash_password(secrets.token_urlsafe(24))
+    return _dummy
 
 
 def _validate_password(plain: str) -> str | None:
     if not plain or len(plain) < 8:
         return "Password must be at least 8 characters."
-    if len(plain) > 200:
-        return "Password too long."
+    if len(plain.encode("utf-8")) > BCRYPT_MAX_BYTES:
+        return ("Password is too long: 72 bytes at most (accented letters and "
+                "emoji count for more than one).")
     return None
 
 
@@ -225,30 +250,54 @@ def authenticate(username: str, password: str) -> tuple[dict | None, str | None]
     leaking whether a username exists."""
     user = get_user_by_name(username)
     if not user:
-        # do a dummy hash to keep timing similar whether or not the user exists
-        verify_password(password, "$2b$12$" + "x" * 53)
+        # a real bcrypt check, so timing doesn't say whether the user exists
+        verify_password(password, _dummy_hash())
         return None, "Invalid username or password."
     if _is_locked(user):
         return None, LOCKED
     if not verify_password(password, user["pw_hash"]):
-        failed = (user.get("failed_logins") or 0) + 1
-        locked_until = None
-        if failed >= MAX_FAILED:
-            locked_until = _iso(_now() + timedelta(minutes=LOCK_MINUTES))
-            failed = 0
-        with db.connect() as c:
-            c.execute("UPDATE users SET failed_logins=?, locked_until=? WHERE id=?",
-                      (failed, locked_until, user["id"]))
+        note_failure(user["id"])
         return None, "Invalid username or password."
     if user["status"] == "pending":
         return None, "Your account is awaiting admin approval."
     if user["status"] == "disabled":
         return None, "This account has been disabled."
-    # success — reset counters, stamp last_login
+    from . import mfa
+    if mfa.enabled(user["id"]):
+        # only half a sign-in: the failure count stands until the code checks
+        # out (clear_failures), or a known password would reset it before
+        # every batch of code guesses and the account lock could never trip
+        return user, None
+    clear_failures(user["id"])
+    return get_user(user["id"]), None
+
+
+def note_failure(user_id: int) -> None:
+    """Count a failed sign-in step (wrong password, wrong two-factor code)
+    against the account; MAX_FAILED of them lock it for LOCK_MINUTES."""
+    with db.connect() as c:
+        c.execute("BEGIN IMMEDIATE")
+        r = c.execute("SELECT failed_logins FROM users WHERE id=?", (user_id,)).fetchone()
+        if not r:
+            return
+        failed = (r["failed_logins"] or 0) + 1
+        locked_until = None
+        if failed >= MAX_FAILED:
+            locked_until = _iso(_now() + timedelta(minutes=LOCK_MINUTES))
+            failed = 0
+        c.execute("UPDATE users SET failed_logins=?, locked_until=? WHERE id=?",
+                  (failed, locked_until, user_id))
+
+
+def clear_failures(user_id: int) -> None:
+    """A completed sign-in: reset the counters and stamp last_login."""
     with db.connect() as c:
         c.execute("UPDATE users SET failed_logins=0, locked_until=NULL, last_login=? WHERE id=?",
-                  (_iso(_now()), user["id"]))
-    return get_user(user["id"]), None
+                  (_iso(_now()), user_id))
+
+
+def is_locked(user: dict) -> bool:
+    return _is_locked(user)
 
 
 # ── sessions ────────────────────────────────────────────────────────────────
