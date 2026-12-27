@@ -45,6 +45,8 @@ def backup_db() -> Path:
                 dst.execute(f"DELETE FROM {t}")
             except sqlite3.Error:
                 pass
+        # a login token that expires in hours has no business in a backup
+        dst.execute("DELETE FROM settings WHERE key = '_subtitles_token'")
         # the settings-table TMDb cache is re-fetchable and most of the bulk
         dst.execute("DELETE FROM settings WHERE key LIKE '\\_tmdbcache:%' ESCAPE '\\'")
         dst.commit()

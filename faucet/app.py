@@ -2213,6 +2213,45 @@ def api_plex():
     return out
 
 
+class SubtitleSettings(BaseModel):
+    on: bool | None = None
+    api_key: str | None = None
+    username: str | None = None
+    password: str | None = None
+    langs: list[str] | None = None
+
+
+@app.get("/api/subtitles")
+def api_subtitles():
+    from . import subtitles
+    return subtitles.status()
+
+
+@app.put("/api/subtitles")
+def api_subtitles_save(body: SubtitleSettings):
+    """Save subtitle settings. The key and password are write-only: they are
+    never sent back, and leaving them blank keeps what's stored."""
+    from . import subtitles
+    try:
+        subtitles.save(body.on, body.api_key, body.username, body.password, body.langs)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return subtitles.status()
+
+
+@app.post("/api/subtitles/test")
+def api_subtitles_test():
+    from . import subtitles
+    return subtitles.test()
+
+
+@app.post("/api/subtitles/run")
+def api_subtitles_run():
+    """Fetch a few missing subtitles now, whether or not it's switched on."""
+    from . import subtitles
+    return {**subtitles.run(force=True), **subtitles.status()}
+
+
 class WatchlistToggle(BaseModel):
     on: bool
 

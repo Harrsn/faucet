@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.14.0 — 2026-12-27
+
+### Added
+
+- **Subtitles from OpenSubtitles** (Settings → Integrations → *Subtitles*).
+  With an API key saved and *Fetch missing subtitles automatically* on,
+  Faucet finds library files with no subtitle beside them in your
+  languages, fetches one, and saves it as `<video name>.<lang>.srt`, which
+  Plex picks up as an external subtitle (the folder is rescanned at once
+  when Plex is connected). *Fetch a few now* runs a pass on demand.
+  - Gentle on the daily download limit: 3 files per check
+    (`SUBTITLE_MAX_PER_RUN`), newest first; when OpenSubtitles says the
+    day's downloads are used up, nothing is tried until the reset time it
+    gives. Adding your account's username and password raises the limit.
+  - A file with nothing available is retried a week later, three times at
+    most. A file that already has a subtitle beside it (`.en.srt`,
+    `.English.srt`, `.en.forced.srt`…) is never asked about.
+  - The best match is a human-made subtitle over a machine-translated one,
+    then a regular one over hearing-impaired, then the most downloaded.
+  - The key and password are write-only, like the other keys. Only download
+    links on OpenSubtitles' own domains are followed, and a file over 2 MB
+    is refused.
+  - Faucet can't see subtitle tracks inside a video file, so a file with
+    embedded subtitles still gets an external one.
+  - `GET/PUT /api/subtitles`, `POST /api/subtitles/test`,
+    `POST /api/subtitles/run`.
+
 ## 2.13.0 — 2026-12-27
 
 ### Added

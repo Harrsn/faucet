@@ -115,10 +115,58 @@ export async function render(el) {
       </article>
 
       <article class="panel integ" data-card="plex"><div class="empty">Loading Plex…</div></article>
+
+      <article class="panel integ" data-card="subs"><div class="empty">Loading subtitles…</div></article>
     </div>`);
     wire();
     alertsCard().catch((err) => toast(err.message, "err"));
     plexCard().catch((err) => toast(err.message, "err"));
+    subsCard().catch((err) => toast(err.message, "err"));
+  }
+
+  async function subsCard(given) {
+    const box = el.querySelector('[data-card="subs"]');
+    const d = given || await api.get("/api/subtitles");
+    const last = d.last;
+    mount(box, html`
+      <div class="integ-h"><h3>Subtitles · OpenSubtitles</h3>
+        <span class="istatus ${d.key_set ? (d.on ? "ok" : "") : "bad"}" data-sst><span class="dot"></span>${!d.key_set ? "no API key" : d.on ? "on" : "off"}</span></div>
+      <p class="muted" style="margin:0">Fetches a subtitle for library files that have none beside them, a few at a time, newest files first, and saves it next to the video. OpenSubtitles limits downloads per day; adding your account raises the limit. The API key comes from opensubtitles.com → your profile → API consumers.</p>
+      <div class="form2">
+        <label class="fld">API key<input class="field" type="password" data-sb="api_key" autocomplete="new-password" placeholder="${d.key_set ? "•••••• saved — type to replace" : "From opensubtitles.com"}"></label>
+        <label class="fld">Languages <span class="muted">(codes; one subtitle each)</span><input class="field" data-sb="langs" value="${d.langs.join(", ")}" placeholder="en"></label>
+        <label class="fld">Account username <span class="muted">(optional)</span><input class="field" data-sb="username" value="${d.username}" autocomplete="off"></label>
+        <label class="fld">Account password<input class="field" type="password" data-sb="password" autocomplete="new-password" placeholder="${d.password_set ? "•••••• saved — type to replace" : ""}"></label>
+      </div>
+      <label class="check"><input type="checkbox" data-sb="on"${d.on ? raw(" checked") : ""}><span>Fetch missing subtitles automatically</span></label>
+      <div class="acts"><button class="btn line" type="button" data-stest>Test</button><button class="btn" type="button" data-ssave>Save</button>
+        <button class="btn line" type="button" data-srun${d.key_set ? "" : raw(" disabled")}>Fetch a few now</button></div>
+      ${d.quota_until ? html`<p class="lib-warn" style="margin:0">Today's downloads are used up. Trying again after ${stamp(d.quota_until)}.</p>` : ""}
+      ${last ? html`<p class="muted" style="margin:0;font-size:13px">Last pass ${stamp(last.ts)}: ${last.fetched.length ? `fetched ${last.fetched.length} (${last.fetched.slice(0, 3).join("; ")}${last.fetched.length > 3 ? "…" : ""})` : "nothing fetched"}${last.none ? ` · ${last.none} with nothing available` : ""}${last.error ? ` · ${last.error}` : ""}</p>` : ""}`);
+    const v = (k) => box.querySelector(`[data-sb="${k}"]`);
+    const body = () => ({ on: v("on").checked, api_key: v("api_key").value.trim() || null, username: v("username").value.trim(),
+      password: v("password").value || null, langs: v("langs").value.split(/[,\s]+/).filter(Boolean) });
+    box.querySelector("[data-ssave]").addEventListener("click", async () => {
+      try { await subsCard(await api.put("/api/subtitles", body())); toast("Subtitle settings saved."); }
+      catch (err) { toast(err.message, "err"); }
+    });
+    box.querySelector("[data-stest]").addEventListener("click", async () => {
+      const st = box.querySelector("[data-sst]");
+      try {
+        await api.put("/api/subtitles", { ...body(), on: d.on });       // test what's typed, without switching it on
+        const r = await api.post("/api/subtitles/test");
+        st.className = `istatus ${r.ok ? "ok" : "bad"}`;
+        mount(st, html`<span class="dot"></span>${r.msg}`);
+      } catch (err) { toast(err.message, "err"); }
+    });
+    box.querySelector("[data-srun]").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await api.post("/api/subtitles/run");
+        toast(r.fetched.length ? `Fetched ${r.fetched.length}: ${r.fetched.slice(0, 3).join("; ")}` : r.error || "Nothing was missing a subtitle (among the newest files checked).", r.error && !r.fetched.length ? "err" : undefined);
+        await subsCard(r);
+      } catch (err) { toast(err.message, "err"); e.target.disabled = false; }
+    });
   }
 
   async function plexCard() {
