@@ -1,6 +1,6 @@
-// Sign-in page: sign in, request an account, set a new password from a reset
-// link — and on a fresh install, create the first (admin) account, which
-// starts the setup wizard.
+// Sign-in page: sign in, request an account (when sign-ups are open), join
+// from an invite link, set a new password from a reset link — and on a fresh
+// install, create the first (admin) account, which starts the setup wizard.
 import * as wa from "./webauthn.js";
 
 const $ = (id) => document.getElementById(id);
@@ -8,6 +8,8 @@ const params = new URLSearchParams(location.search);
 let mode = location.pathname === "/reset" && params.get("token") ? "reset"
   : location.pathname === "/register" ? "register" : "login";
 let firstRun = false;
+let regOpen = true;     // may strangers request an account?
+let invite = location.pathname === "/register" ? params.get("invite") : null;   // usable invite token
 let ticket = null;      // password accepted; waiting for the authenticator code
 let recovery = false;
 
@@ -58,14 +60,15 @@ function render() {
     register: ["Request an account", "An admin approves new accounts before you can sign in.", "Request account", "Password (10+ characters)", "new-password"],
     reset: ["Set a new password", "Choose a password for your account.", "Set password", "New password (10+ characters)", "new-password"],
     first: ["Welcome to Faucet", "First, create the admin account. Then a short setup connects your libraries, download client and indexers.", "Create admin account", "Password (10+ characters)", "new-password"],
-  }[firstRun ? "first" : mode];
+    invite: ["You're invited", "Pick a username and a password, and you're in.", "Create account", "Password (10+ characters)", "new-password"],
+  }[firstRun ? "first" : mode === "register" && invite ? "invite" : mode];
   $("auth-title").textContent = copy[0];
   $("auth-sub").textContent = copy[1];
   $("submit").textContent = copy[2];
   $("lbl-pass").textContent = copy[3];
   $("password").autocomplete = copy[4];
   document.title = `${copy[0]} · Faucet`;
-  $("auth-tabs").hidden = firstRun || mode === "reset";
+  $("auth-tabs").hidden = firstRun || mode === "reset" || !regOpen || (mode === "register" && !!invite);
   $("row-user").hidden = mode === "reset" && !firstRun;
   $("row-email").hidden = !(mode === "register" || firstRun);
   document.querySelectorAll("#auth-tabs [data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === mode)));
@@ -117,11 +120,17 @@ $("auth-form").addEventListener("submit", async (e) => {
   try {
     if (firstRun || mode === "register") {
       if (password.length < 10) throw new Error("Use at least 10 characters.");
-      const d = await post("/api/auth/register", { username, password, email: $("email").value.trim() || null });
+      const d = await post("/api/auth/register", { username, password, email: $("email").value.trim() || null,
+        invite: firstRun ? null : invite });
       if (d.admin_created) {
         await post("/api/auth/login", { username, password });
         location.href = "/#/setup";
         return;
+      }
+      if (d.invited) {
+        // an invited account is active at once: sign straight in
+        const s = await post("/api/auth/login", { username, password });
+        if (s.status === "ok") { location.href = "/"; return; }
       }
       mode = "login";
       render();
@@ -159,11 +168,29 @@ $("auth-form").addEventListener("submit", async (e) => {
     const d = await (await fetch("/api/auth/me", { credentials: "same-origin" })).json();
     if (d.authenticated) { location.href = "/"; return; }
     firstRun = !!d.setup_needed;
+    regOpen = d.registration_open !== false;
   } catch { /* offline: show the form anyway */ }
+  let note = "";
+  if (invite && !firstRun) {
+    let ok = false;
+    try { ok = (await post("/api/auth/invite/check", { token: invite })).valid; } catch { /* treated as not valid */ }
+    if (!ok) { invite = null; note = "That invite link isn't valid any more. Ask for a new one."; }
+  }
+  if (mode === "register" && !invite && !regOpen && !firstRun) {
+    mode = "login";
+    history.replaceState(null, "", "/login");
+    note = note || "Sign-ups are closed. Ask the admin for an invite link.";
+  }
   render();
+  if (note) msg(note, "err");
   if (mode === "login" && !firstRun && await wa.conditionalAvailable()) {
     // passkeys offered right in the username field's autofill
-    passkeySignIn("conditional").catch((err) => { if (!wa.cancelled(err)) msg(err.message, "err"); });
+    // a quiet background offer: it must not replace a message already on the
+    // page, and "passkeys can't be used on this address" (a bare IP) isn't
+    // worth telling someone who only wants to type their password
+    passkeySignIn("conditional").catch((err) => {
+      if (!wa.cancelled(err) && !note && err.name !== "SecurityError") msg(err.message, "err");
+    });
   }
   if (params.get("retry")) {
     msg("Something interrupted signing in — please try again.", "err");

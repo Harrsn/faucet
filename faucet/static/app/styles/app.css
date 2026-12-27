@@ -587,3 +587,9 @@ body.auth { min-height: 100vh; display: grid; place-items: center; padding: 24px
 .ep-row.seen .txt b { color: var(--text-2); }
 .seen-n { color: var(--good-text); }
 .fset.fmt { display: block; padding-top: 10px; } .fset.fmt .form2 { width: 100%; }
+
+/* accounts: sessions, invites, security log */
+details.more > summary { cursor: pointer; color: var(--text-2); font-size: 13.5px; min-height: var(--tap); display: flex; align-items: center; }
+details.more > summary:hover { color: var(--text); }
+.auditlog { max-height: 520px; overflow-y: auto; }
+.auditlog .pk-row { padding: 9px 14px; }

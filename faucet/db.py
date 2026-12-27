@@ -318,6 +318,8 @@ def _migrate(c) -> None:
         ("library_movies", "source", "TEXT"),
         # hunt backoff: how many fruitless searches a want has had, and the
         # earliest time it may be searched again (NULL = due now)
+        # "where you're signed in": when a session was last used
+        ("sessions", "last_seen", "TEXT"),
         ("wanted", "search_count", "INTEGER DEFAULT 0"),
         ("wanted", "next_search", "TEXT"),
     ]

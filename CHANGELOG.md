@@ -1,5 +1,48 @@
 # Changelog
 
+## 2.7.0 — 2026-12-27
+
+### Added
+
+- **Invite links** (Settings → Users & requests → *Sign-ups & invites*).
+  Create a link for someone; they pick a username and password and are
+  signed in straight away as a member — no approval step — already limited
+  to the libraries you chose, with their "requests go to" libraries and
+  auto-approval set. A link works once by default (up to 50 times), expires
+  (1–90 days, 7 by default) and can be revoked. Only a hash of it is stored,
+  so it is shown once. Invites never create admins. If every library a
+  limited invite named has since been deleted, the new account is created
+  disabled rather than seeing everything. `GET/POST /api/admin/invites`,
+  `DELETE /api/admin/invites/{id}`, `POST /api/auth/invite/check`.
+- **Sign-ups can be closed.** *Let anyone request an account from the
+  sign-in page* is still on by default (nothing changes on upgrade); turn it
+  off and an invite is the only way in — the sign-in page drops "Request an
+  account" and `/api/auth/register` answers 403. The first account on a new
+  install is always allowed. `PUT /api/admin/registration`.
+- **Where you're signed in** (Account). Every browser and device signed in
+  to your account — which it is, its address, when it signed in and was
+  last active — with *Sign out* for each and *Sign out everywhere else*.
+  Admins get *Sign out everywhere…* per user on the Users page.
+  `GET /api/me/sessions`, `DELETE /api/me/sessions/{id}`,
+  `POST /api/me/sessions/revoke-others`,
+  `POST /api/admin/users/{id}/sessions/revoke`.
+- **Security log** (Settings → Users & requests): sign-ins and how (password,
+  code, recovery code, passkey), failed sign-ins and wrong two-factor codes
+  for accounts that exist, sign-outs, password and two-factor changes,
+  passkeys, sessions ended, and everything an admin does to accounts,
+  invites and the sign-up setting — who, to whom, from which address.
+  Filterable. Each user sees their own account's recent activity on their
+  Account page. Kept 180 days (Settings → Maintenance → *Keep the security
+  log for*) and capped at 50,000 rows. Passwords and tokens are never
+  recorded. `GET /api/admin/audit`.
+
+### Changed
+
+- *Add user* accepts only real roles and statuses (it stored whatever it
+  was sent).
+- The sign-in page's background passkey offer no longer shows "This is an
+  invalid domain" when Faucet is opened by IP address.
+
 ## 2.6.1 — 2026-12-27
 
 ### Security

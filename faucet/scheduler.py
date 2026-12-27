@@ -877,6 +877,8 @@ def _run_once() -> dict:
                       (now,))
             c.execute("DELETE FROM reset_tokens WHERE used=1 OR "
                       "(expires_ts IS NOT NULL AND expires_ts < ?)", (now,))
+        from . import audit
+        audit.prune()
     except Exception:                            # noqa: BLE001
         pass
 
