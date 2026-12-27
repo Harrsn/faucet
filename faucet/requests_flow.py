@@ -8,7 +8,16 @@ States: pending -> approved -> fulfilled, or pending -> declined.
 - pending:   awaiting an admin decision
 - approved:  accepted; the title has been added to the monitored library
 - declined:  rejected by an admin
-- fulfilled: (optional later) everything requested is now on disk
+- fulfilled: it's in the library — a movie is on disk; a show has at least
+             one episode and nothing aired is still missing. Set by
+             check_fulfilled() on every scheduler tick; the requester gets a
+             badge on Requests until they've looked, and the notification
+             targets get "Request ready" when the 'available' event is on.
+
+Limits: REQUEST_LIMIT requests per REQUEST_LIMIT_DAYS for each member
+(Settings → General; 0 = no limit, the default). Admins aren't limited.
+Requests an admin declined, and titles already here or already requested,
+don't count.
 
 Auto-approve: a user with can_autoapprove=1 skips the queue — their request is
 approved and added immediately.
@@ -16,7 +25,8 @@ approved and added immediately.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+import os
+from datetime import datetime, timedelta
 
 from . import db
 
@@ -25,6 +35,37 @@ log = logging.getLogger("faucet.requests")
 
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def _int(key: str, default: int) -> int:
+    try:
+        return int(os.environ.get(key, str(default)))
+    except ValueError:
+        return default
+
+
+def quota(user: dict) -> dict:
+    """How many requests this user may still make: {limit, days, used, left,
+    next}. limit 0 = unlimited (left is None). `next` is when the oldest
+    counted request stops counting, once the limit is reached."""
+    limit = max(0, _int("REQUEST_LIMIT", 0))
+    days = max(1, _int("REQUEST_LIMIT_DAYS", 7))
+    if not limit or (user or {}).get("role") == "admin" or not (user or {}).get("id"):
+        return {"limit": 0, "days": days, "used": 0, "left": None, "next": None}
+    since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    with db.connect() as c:
+        rows = [r["ts"] for r in c.execute(
+            "SELECT ts FROM requests WHERE user_id=? AND ts >= ? AND status != 'declined' "
+            "ORDER BY ts", (user["id"], since))]
+    nxt = None
+    if len(rows) >= limit:
+        try:        # the request that has to age out before another fits
+            nxt = (datetime.fromisoformat(rows[len(rows) - limit]) + timedelta(days=days)
+                   ).isoformat(timespec="seconds")
+        except ValueError:
+            pass
+    return {"limit": limit, "days": days, "used": len(rows),
+            "left": max(0, limit - len(rows)), "next": nxt}
 
 
 def _existing_library_match(media_type: str, tmdb_id: int) -> dict | None:
@@ -86,6 +127,13 @@ def create_request(user: dict, media_type: str, tmdb_id: int, title: str,
         if dup:
             return {"status": "already_requested", "request_id": dup["id"],
                     "request_status": dup["status"]}
+
+    q = quota(user)
+    if q["limit"] and q["left"] <= 0:
+        per = "day" if q["days"] == 1 else "week" if q["days"] == 7 else f"{q['days']} days"
+        return {"status": "limit_reached", "quota": q,
+                "error": f"You've used your {q['limit']} request{'' if q['limit'] == 1 else 's'} "
+                         f"for this {per}. Try again later."}
 
     with db.connect() as c:
         cur = c.execute(
@@ -188,6 +236,71 @@ def list_requests(user: dict, scope: str = "auto") -> list[dict]:
             rows = c.execute("SELECT * FROM requests ORDER BY "
                              "CASE status WHEN 'pending' THEN 0 ELSE 1 END, id DESC").fetchall()
     return [dict(r) for r in rows]
+
+
+def _is_ready(c, r: dict) -> bool:
+    """Is an approved request's title in the library now?"""
+    if r["media_type"] == "movie":
+        if not r.get("movie_id"):
+            return False
+        m = c.execute("SELECT status FROM movies WHERE id=?", (r["movie_id"],)).fetchone()
+        return bool(m) and m["status"] == "have"
+    if not r.get("series_id"):
+        return False
+    have = c.execute("SELECT 1 FROM library_episodes WHERE series_id=? LIMIT 1",
+                     (r["series_id"],)).fetchone()
+    if not have:
+        return False
+    # nothing that has aired is still missing (upgrades don't hold it back)
+    return not c.execute("SELECT 1 FROM wanted WHERE kind='episode' AND series_id=? "
+                         "AND reason='missing' LIMIT 1", (r["series_id"],)).fetchone()
+
+
+def check_fulfilled() -> list[dict]:
+    """Mark approved requests whose title has landed as fulfilled, and tell
+    people: the requester sees it on Requests, and the notification targets
+    get "Request ready" when the 'available' event is on. Returns the
+    requests that just became ready."""
+    done = []
+    with db.connect() as c:
+        for r in [dict(x) for x in c.execute("SELECT * FROM requests WHERE status='approved'")]:
+            if _is_ready(c, r):
+                c.execute("UPDATE requests SET status='fulfilled', fulfilled_ts=?, ready_seen=0 "
+                          "WHERE id=? AND status='approved'", (_now(), r["id"]))
+                done.append(r)
+    if not done:
+        return done
+    try:
+        from .config import config
+        from .notify import notify
+        if config.notify_urls and "available" in config.notify_on:
+            for r in done:
+                body = r["title"] or ""
+                if r.get("year"):
+                    body += f" ({r['year']})"
+                if r.get("user"):
+                    body += f" — asked for by {r['user']}"
+                notify(config.notify_urls, "Request ready", body, image=r.get("poster"))
+    except Exception as e:                       # noqa: BLE001 - never break the tick
+        log.warning("request-ready notification failed: %s", e)
+    for r in done:
+        log.info("request %s fulfilled: %s", r["id"], r["title"])
+    return done
+
+
+def ready_count(user: dict) -> int:
+    """This user's requests that became available since they last looked."""
+    if not (user or {}).get("id"):
+        return 0
+    with db.connect() as c:
+        return c.execute("SELECT COUNT(*) AS n FROM requests WHERE user_id=? AND "
+                         "status='fulfilled' AND ready_seen=0", (user["id"],)).fetchone()["n"]
+
+
+def mark_seen(user: dict) -> int:
+    with db.connect() as c:
+        return c.execute("UPDATE requests SET ready_seen=1 WHERE user_id=? AND "
+                         "status='fulfilled' AND ready_seen=0", (user["id"],)).rowcount
 
 
 def pending_count() -> int:

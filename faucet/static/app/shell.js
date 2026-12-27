@@ -83,6 +83,12 @@ export function setActive(id) {
   });
 }
 
+// the Requests entry's badge: yours that are ready + (admins) ones waiting
+export function setRequestsBadge(n) {
+  const el = $('#side [data-slot="requests"]');
+  if (el) mount(el, n > 0 ? html`<span class="pill" title="${n} need${n === 1 ? "s" : ""} a look">${n}</span>` : "");
+}
+
 // live bits: download pill, sidebar counters
 export function updateStatus(stats) {
   const pill = $("#act-pill");

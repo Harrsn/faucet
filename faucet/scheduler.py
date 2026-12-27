@@ -845,6 +845,13 @@ def _run_once() -> dict:
         log.warning("Library pipeline error: %s", e)
         lib_summary = {"error": str(e)}
 
+    # 4a. requests whose title has landed become "available" (and say so)
+    try:
+        from . import requests_flow
+        requests_flow.check_fulfilled()
+    except Exception as e:                       # noqa: BLE001 - never kill the tick
+        log.warning("Request fulfilment check error: %s", e)
+
     # 4b. indexer probe (daily by default) + telemetry retention
     try:
         from . import indexerhealth
