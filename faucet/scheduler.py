@@ -895,6 +895,13 @@ def _run_once() -> dict:
     except Exception as e:                       # noqa: BLE001 - never kill the tick
         log.warning("Plex watched sync error: %s", e)
 
+    # 4f. subtitles for library files that have none (if switched on)
+    try:
+        from . import subtitles
+        subtitles.run()
+    except Exception as e:                       # noqa: BLE001 - never kill the tick
+        log.warning("Subtitles error: %s", e)
+
     # 4e. Plex watchlist: start monitoring what's been bookmarked (if switched on)
     try:
         from . import watchlist
