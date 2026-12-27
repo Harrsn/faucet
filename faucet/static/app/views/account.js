@@ -17,6 +17,24 @@ const ACTIVITY = {
   "session.revoked_all": "Signed out everywhere by an admin",
 };
 
+const keyBytes = (b64) => Uint8Array.from(atob(b64.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+
+// Can this browser take notifications, and are they on for this account here?
+// null when the server won't say (an admin who hasn't set two-factor up yet).
+async function pushState() {
+  let info;
+  try { info = await api.get("/api/me/push"); } catch { return null; }
+  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  if (!supported) return { supported: false };
+  let sub = null;
+  try {
+    const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((r) => setTimeout(() => r(null), 3000))]);
+    sub = reg ? await reg.pushManager.getSubscription() : null;
+  } catch { sub = null; }
+  return { supported: true, key: info.public_key, sub, denied: Notification.permission === "denied",
+    on: !!sub && info.endpoints.includes(sub.endpoint) && Notification.permission === "granted" };
+}
+
 // "Chrome on Windows" from a user-agent string: a label, not a fingerprint
 export function device(ua) {
   const u = String(ua || "");
@@ -32,6 +50,7 @@ export async function render(el, ctx) {
   const [s, pk, ss] = await Promise.all([api.get("/api/me/2fa"), api.get("/api/me/passkeys"),
     // not answered for an admin who hasn't set two-factor up yet
     api.get("/api/me/sessions").catch(() => ({ sessions: [], activity: [] }))]);
+  const push = await pushState();
   const left = sessionStorage.getItem("faucet-recovery-left");
   sessionStorage.removeItem("faucet-recovery-left");
   mount(el, html`<div class="page" style="max-width:860px">
@@ -75,6 +94,16 @@ export async function render(el, ctx) {
       <p class="muted" style="margin:0;font-size:12.5px">Changing it signs out your other devices.</p>
     </section>
 
+    ${push ? html`<section class="panel stack" aria-labelledby="pn-h">
+      <div class="integ-h"><h3 id="pn-h">Notifications on this device</h3>
+        ${push.supported ? html`<span class="acts">${push.on ? html`<button class="btn line" type="button" data-pushtest>Send a test</button>` : ""}
+          <button class="btn${push.on ? " line" : ""}" type="button" data-push="${push.on ? "off" : "on"}">${push.on ? "Turn off" : "Turn on"}</button></span>` : ""}</div>
+      <p class="muted" style="margin:0">${!push.supported ? "This browser can't show notifications from Faucet. On an iPhone or iPad, add Faucet to your Home Screen first, then open it from there."
+        : push.denied ? "Notifications from Faucet are blocked in this browser's settings. Allow them there, then turn them on here."
+        : ctx.me.role === "admin" ? "When a request or a new account is waiting for you, and when something you asked for is ready. Each browser and device is turned on separately."
+        : "When something you asked for is approved, declined or ready to watch. Each browser and device is turned on separately."}</p>
+    </section>` : ""}
+
     ${ss.sessions.length ? html`<section class="panel stack" aria-labelledby="ss-h">
       <div class="integ-h"><h3 id="ss-h">Where you're signed in</h3>
         ${ss.sessions.length > 1 ? html`<button class="btn line" type="button" data-ssothers>Sign out everywhere else</button>` : ""}</div>
@@ -91,6 +120,35 @@ export async function render(el, ctx) {
   </div>`);
 
   const again = () => render(el, ctx);
+  const pb = el.querySelector("[data-push]");
+  if (pb) pb.addEventListener("click", async () => {
+    pb.disabled = true;
+    try {
+      if (pb.dataset.push === "on") {
+        if (await Notification.requestPermission() !== "granted") { toast("Notifications weren't allowed.", "err"); return again(); }
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(push.key) });
+        const k = sub.toJSON().keys || {};
+        try { await api.post("/api/me/push/subscribe", { endpoint: sub.endpoint, p256dh: k.p256dh, auth: k.auth }); }
+        catch (err) { await sub.unsubscribe().catch(() => {}); throw err; }
+        toast("Notifications are on for this device.");
+      } else {
+        if (push.sub) {
+          await api.post("/api/me/push/unsubscribe", { endpoint: push.sub.endpoint });
+          await push.sub.unsubscribe().catch(() => {});
+        }
+        toast("Notifications are off for this device.");
+      }
+    } catch (err) { toast(err.message || "Couldn't change notifications.", "err"); }
+    again();
+  });
+  const pt = el.querySelector("[data-pushtest]");
+  if (pt) pt.addEventListener("click", async () => {
+    try {
+      const r = await api.post("/api/me/push/test");
+      toast(r.sent ? `Sent to ${r.sent} device${r.sent === 1 ? "" : "s"}.` : "The push service didn't accept it. Turn notifications off and on again.", r.sent ? undefined : "err");
+    } catch (err) { toast(err.message, "err"); }
+  });
   const others = el.querySelector("[data-ssothers]");
   if (others) others.addEventListener("click", async () => {
     if (!await confirmDialog("Sign out everywhere else?", "Every other browser and device is signed out. This one stays signed in.", "Sign out the others", true)) return;

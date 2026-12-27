@@ -46,3 +46,27 @@ self.addEventListener("fetch", (e) => {
       status: 503, headers: { "Content-Type": "text/html; charset=utf-8" } })));
   }
 });
+
+// Notifications. The payload is JSON from faucet/webpush.py: {title, body,
+// url, tag}. A push with nothing readable still shows something: browsers
+// penalise silent pushes.
+self.addEventListener("push", (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = {}; }
+  e.waitUntil(self.registration.showNotification(d.title || "Faucet", {
+    body: d.body || "", tag: d.tag || undefined, data: { url: d.url || "/" },
+    icon: `/app/${VERSION}/icons/icon-192.png`,
+  }));
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const url = new URL((e.notification.data && e.notification.data.url) || "/", location.origin);
+  if (url.origin !== location.origin) return;
+  e.waitUntil((async () => {
+    for (const c of await self.clients.matchAll({ type: "window", includeUncontrolled: true })) {
+      if ("focus" in c) { await c.navigate(url.href).catch(() => {}); return c.focus(); }
+    }
+    return self.clients.openWindow(url.href);
+  })());
+});

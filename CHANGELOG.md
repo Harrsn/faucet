@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.12.0 — 2026-12-27
+
+### Added
+
+- **Notifications on your devices** (Account → *Notifications on this
+  device*). Turn them on in any browser, or in the installed app, and
+  Faucet tells you:
+  - when something you asked for is approved, declined, or ready to watch;
+  - if you're an admin, when a request or a new account is waiting.
+
+  Each browser and device is switched on separately; *Send a test* checks
+  it. On an iPhone or iPad, Faucet has to be added to the Home Screen first.
+  - No new dependency: VAPID (RFC 8292) and message encryption (RFC 8291)
+    are done with `cryptography`, which passkeys already use. The server's
+    key pair is made on first use. Messages are encrypted to the browser, so
+    the push service relays bytes it can't read.
+  - A subscription's address comes from the browser and Faucet then posts
+    to it, so only the real push services are accepted (Google, Mozilla,
+    Apple, Microsoft; https, default port): a member can't aim Faucet at an
+    address inside your network.
+  - A device the push service says is gone is forgotten; up to 10 devices
+    per account; subscriptions are left out of database backups and removed
+    with the account.
+  - `GET /api/me/push`, `POST /api/me/push/subscribe`, `/unsubscribe`,
+    `/test`.
+
 ## 2.11.0 — 2026-12-27
 
 ### Added
