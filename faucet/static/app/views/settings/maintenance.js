@@ -6,7 +6,8 @@ import { tunablesForm } from "../../ui/tunables.js";
 import { toast } from "../../ui/toast.js";
 
 export async function render(el) {
-  const [st, dup] = await Promise.all([api.get("/api/settings/storage"), api.get("/api/library/duplicates")]);
+  const [st, dup, wt] = await Promise.all([api.get("/api/settings/storage"), api.get("/api/library/duplicates"),
+    api.get("/api/library/watched")]);
   const largest = (st.tables || []).slice(0, 3).map((t) => `${t.name} ${bytes(t.bytes)}`).join(" · ");
   mount(el, html`<div class="stack">
     <div class="sec-intro"><div><h2>Maintenance & backup</h2>
@@ -22,6 +23,14 @@ export async function render(el) {
           <span class="flink muted">keeps ${x.winner_name}</span><span class="mono muted">${bytes(x.size)}</span></div>`)}</div>
         ${dup.count > 50 ? html`<p class="muted">…and ${dup.count - 50} more.</p>` : ""}`
         : html`<p class="muted" style="margin:10px 0 0">No duplicate copies.</p>`}</div>
+    ${wt.enabled ? html`<div class="panel"><div class="integ-h"><h3>Watched movies</h3>
+        ${wt.count ? html`<button class="btn line" type="button" data-wretire>Retire selected</button>` : ""}</div>
+      ${wt.count ? html`<p class="muted" style="margin:10px 0 12px;font-size:13px">Watched on your Plex account more than ${wt.days} day${wt.days === 1 ? "" : "s"} ago: ${wt.count} movie${wt.count === 1 ? "" : "s"}, ${bytes(wt.bytes)}. Faucet can't see what other people have watched. Retiring moves the file to <span class="mono">_superseded/</span> beside its library and stops monitoring the movie, so it isn't downloaded again.</p>
+        <div class="ftable">${wt.items.slice(0, 100).map((x) => html`<label class="frow"><input type="checkbox" data-wm="${x.movie_id}">
+          <span class="fname"><b>${x.title}${x.year ? ` (${x.year})` : ""}</b><span class="muted">${x.library || "library"} · watched ${new Date(x.last_viewed).toLocaleDateString()}${x.views > 1 ? ` · ${x.views} times` : ""}</span></span>
+          <span class="flink muted">${x.quality || ""}</span><span class="mono muted">${bytes(x.size)}</span></label>`)}</div>
+        ${wt.count > 100 ? html`<p class="muted">…and ${wt.count - 100} more.</p>` : ""}`
+        : html`<p class="muted" style="margin:10px 0 0">Nothing watched more than ${wt.days} day${wt.days === 1 ? "" : "s"} ago.</p>`}</div>` : ""}
     <div class="stack" data-form></div></div>`);
   const rb = el.querySelector("[data-retire]");
   if (rb) rb.addEventListener("click", async () => {
@@ -29,6 +38,18 @@ export async function render(el) {
     try {
       const r = await api.post("/api/library/duplicates/retire", {});
       toast(`Moved ${r.moved} file${r.moved === 1 ? "" : "s"}, ${bytes(r.bytes)} freed from the library.`);
+      render(el);
+    } catch (err) { toast(err.message, "err"); }
+  });
+  const wb = el.querySelector("[data-wretire]");
+  if (wb) wb.addEventListener("click", async () => {
+    const ids = [...el.querySelectorAll("[data-wm]:checked")].map((x) => Number(x.dataset.wm));
+    if (!ids.length) { toast("Tick the movies to retire first.", "err"); return; }
+    const size = wt.items.filter((x) => ids.includes(x.movie_id)).reduce((n, x) => n + x.size, 0);
+    if (!await confirmDialog(`Retire ${ids.length} watched movie${ids.length === 1 ? "" : "s"}?`, `${bytes(size)} moves to _superseded/ and Faucet stops monitoring ${ids.length === 1 ? "it" : "them"}. You can move the files back by hand.`, "Retire")) return;
+    try {
+      const r = await api.post("/api/library/watched/retire", { movie_ids: ids });
+      toast(`Moved ${r.moved} movie${r.moved === 1 ? "" : "s"}, ${bytes(r.bytes)} freed from the library.${r.failed.length ? ` ${r.failed.length} couldn't be moved.` : ""}`, r.failed.length ? "err" : undefined);
       render(el);
     } catch (err) { toast(err.message, "err"); }
   });

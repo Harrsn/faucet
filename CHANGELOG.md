@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.10.0 — 2026-12-27
+
+### Added
+
+- **The hunt looks for what's being watched first.** With Plex connected,
+  the next three missing episodes after the last one watched, for any show
+  watched in the last 30 days, go to the front of the hunt queue — ahead of
+  the rest of the backlog, even if they have been searched before. Only
+  missing episodes jump the queue, not quality upgrades. On by default;
+  Settings → Hunting → *Look for what's being watched first*
+  (`HUNT_WATCHING_FIRST`; `WATCHING_ACTIVE_DAYS`, `WATCHING_AHEAD`).
+- **Watched movies** (Settings → Maintenance, with Plex connected): movies
+  watched more than 30 days ago (*List watched movies for cleanup after*),
+  biggest first, with what they'd free. Tick some and *Retire selected*:
+  the file and its subtitles move to `_superseded/` beside the library,
+  exactly as retired duplicates do, and the movie stops being monitored so
+  it isn't downloaded again. Nothing is ever removed on its own, and
+  "watched" is the one Plex account Faucet is connected to: it can't see
+  what anyone else has watched. `GET /api/library/watched`,
+  `POST /api/library/watched/retire`.
+
 ## 2.9.0 — 2026-12-27
 
 ### Added

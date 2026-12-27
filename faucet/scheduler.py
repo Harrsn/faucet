@@ -250,8 +250,10 @@ def _hunt_candidates(series_filter=None) -> list[dict]:
     """The wants a hunt may act on: status 'wanted', belonging to a title that
     is still monitored (and not paused), each annotated with its episode's
     air date. Ordered so the most promising searches happen first while the
-    per-tick search budget lasts: never-searched before backed-off, then the
-    most recently aired (new episodes are the ones with live releases)."""
+    per-tick search budget lasts: the next episodes of a show someone is in
+    the middle of watching (faucet.watched, HUNT_WATCHING_FIRST), then
+    never-searched before backed-off, then the most recently aired (new
+    episodes are the ones with live releases)."""
     from . import series as series_mod
     wanted = series_mod.list_wanted("wanted")
     with db.connect() as c:
@@ -263,10 +265,19 @@ def _hunt_candidates(series_filter=None) -> list[dict]:
         air = {(r["series_id"], r["season"], r["episode"]): r["air_date"] or ""
                for r in c.execute("SELECT series_id, season, episode, air_date "
                                   "FROM series_episodes")}
+    upnext: set = set()
+    if os.environ.get("HUNT_WATCHING_FIRST", "1").strip().lower() not in ("0", "false", "no", "off"):
+        try:
+            from . import watched
+            upnext = watched.next_up()
+        except Exception as e:                   # noqa: BLE001 - Plex is optional
+            log.debug("next-up lookup failed: %s", e)
     out = []
     for w in wanted:
         kind = w.get("kind", "episode")
         sid = w.get("series_id")
+        w["_upnext"] = (kind != "movie" and w.get("reason", "missing") == "missing"
+                        and (sid, w.get("season"), w.get("episode")) in upnext)
         if series_filter is not None and (kind == "movie" or sid != series_filter):
             continue
         if kind == "movie":
@@ -282,7 +293,7 @@ def _hunt_candidates(series_filter=None) -> list[dict]:
                 continue
             w["_air"] = air.get((sid, w.get("season"), w.get("episode")), "")
         out.append(w)
-    out.sort(key=lambda w: ((w.get("search_count") or 0) > 0,
+    out.sort(key=lambda w: (not w["_upnext"], (w.get("search_count") or 0) > 0,
                             _neg_date(w.get("_rank_date") or w["_air"])))
     return out
 
