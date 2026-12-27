@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.8.0 — 2026-12-27
+
+### Added
+
+- **Requests become "Available".** A request stayed "Approved" forever,
+  whether or not anything had arrived. Every scheduler tick now checks
+  approved requests: a movie is available once its file is in the library;
+  a show once it has at least one episode and nothing that has aired is
+  still missing (pending quality upgrades don't hold it back). The requester
+  sees a badge on **Requests** in the sidebar and a *new* tag on the title
+  until they've looked. `POST /api/requests/seen`; `requests_badge` on
+  `/api/nav`.
+- **"Request ready" notifications.** A new notification event, *available*
+  (Settings → Integrations → Notifications; off until ticked), sends the
+  title, with its poster on Discord, and who asked for it.
+- **Request limits** (Settings → General → *Requests*): how many requests
+  each member can make in any number of days (7 by default). 0, the
+  default, means no limit, so nothing changes on upgrade. Admins aren't
+  limited; declined requests, and titles already in the library or already
+  requested, don't count. Over the limit the request is refused (HTTP 429)
+  with when the next one opens up, and the Requests page shows what's left.
+  `quota` on `GET /api/requests`.
+- Admins see the number of requests waiting for a decision as a badge on
+  **Requests** too.
+
 ## 2.7.0 — 2026-12-27
 
 ### Added

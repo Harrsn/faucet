@@ -1920,7 +1920,7 @@ def api_library_browse(path: str = ""):
 
 
 # --- notifications: targets are write-only (they carry webhook tokens) ---
-_NOTIFY_EVENTS = ["added", "completed", "sorted", "failed", "suspicious"]
+_NOTIFY_EVENTS = ["added", "completed", "sorted", "failed", "suspicious", "available"]
 _NOTIFY_SCHEMES = ("https://", "http://", "discord://", "telegram://", "ntfy://",
                    "ntfys://", "gotify://")
 
@@ -2422,7 +2422,15 @@ def api_nav(request: _Request):
     from . import access, libraries
     a = access.allowed(_user(request))
     secs = libraries.sections()
-    return {"sections": secs if a is None else [x for x in secs if x["id"] in a]}
+    from . import requests_flow
+    user = _user(request)
+    # sidebar badge on Requests: yours that just became available, plus (for
+    # admins) the ones waiting for a decision
+    badge = requests_flow.ready_count(user)
+    if user.get("role") == "admin":
+        badge += requests_flow.pending_count()
+    return {"sections": secs if a is None else [x for x in secs if x["id"] in a],
+            "requests_badge": badge}
 
 
 @app.post("/api/movies")

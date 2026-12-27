@@ -146,6 +146,8 @@ def create_request_ep(body: RequestIn, request: Request,
         user, body.media_type, body.tmdb_id, body.title, body.year, body.poster)
     if out.get("status") == "unknown_title":
         raise HTTPException(400, out["error"])
+    if out.get("status") == "limit_reached":
+        raise HTTPException(429, out["error"])
     return out
 
 
@@ -153,7 +155,16 @@ def create_request_ep(body: RequestIn, request: Request,
 def list_requests_ep(request: Request, scope: str = "auto",
                      user: dict = Depends(require_user)):
     from . import requests_flow
-    return {"requests": requests_flow.list_requests(user, scope)}
+    return {"requests": requests_flow.list_requests(user, scope),
+            "quota": requests_flow.quota(user)}
+
+
+@router.post("/api/requests/seen")
+def requests_seen_ep(request: Request, user: dict = Depends(require_user)):
+    """The requester has looked at their list: clear the "ready" badge."""
+    verify_csrf(request)
+    from . import requests_flow
+    return {"seen": requests_flow.mark_seen(user)}
 
 
 @router.get("/api/requests/pending_count")

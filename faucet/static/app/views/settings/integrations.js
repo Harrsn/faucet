@@ -101,7 +101,7 @@ export async function render(el) {
           <input id="n-url" class="field" placeholder="https://discord.com/api/webhooks/…  ·  ntfy://ntfy.sh/topic  ·  telegram://token@chat" autocomplete="off">
           <button class="btn line" type="button" data-nadd>Add</button></div>
         <fieldset class="nevents"><legend class="muted">Notify when a release is…</legend>
-          ${notif.events.map((ev) => html`<label class="check"><input type="checkbox" data-ev="${ev}"${notif.notify_on.includes(ev) ? raw(" checked") : ""}><span>${ev}</span></label>`)}
+          ${notif.events.map((ev) => html`<label class="check"><input type="checkbox" data-ev="${ev}"${notif.notify_on.includes(ev) ? raw(" checked") : ""}><span>${ev === "available" ? "available (a request is ready)" : ev}</span></label>`)}
         </fieldset>
         <div class="acts"><button class="btn" type="button" data-nsave>Save events</button></div>
       </article>

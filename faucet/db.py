@@ -307,6 +307,10 @@ def _migrate(c) -> None:
         ("requests", "decided_ts", "TEXT"),
         ("requests", "series_id", "INTEGER"),   # link once it becomes monitored
         ("requests", "movie_id", "INTEGER"),
+        # fulfilment: when the title landed, and whether the requester has
+        # seen that it did (drives the badge on Requests)
+        ("requests", "fulfilled_ts", "TEXT"),
+        ("requests", "ready_seen", "INTEGER DEFAULT 1"),
         ("users", "can_autoapprove", "INTEGER DEFAULT 0"),
         # per-user library access (JSON list of libraries.id; NULL = all) and
         # where that user's approved requests are filed
