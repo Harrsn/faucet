@@ -152,6 +152,14 @@ export async function render(el) {
           ? `${p.watched.episodes} episodes and ${p.watched.movies} movies watched · read ${stamp(p.watched.last_sync)} · refreshed every 30 minutes`
           : "Not read yet — it's read every 30 minutes."} Shown on show and movie pages, for the Plex account this token belongs to.</span>
           <button class="btn line small" type="button" data-pwsync>Sync now</button></div>
+        <h4 style="margin:6px 0 0">Watchlist</h4>
+        <label class="check"><input type="checkbox" data-pwl${p.watchlist.on ? raw(" checked") : ""}>
+          <span>Monitor what I add to my Plex watchlist <span class="muted">· bookmark a title in any Plex app and Faucet goes and gets it</span></span></label>
+        <div class="acts"><span class="muted" style="font-size:13px;margin-right:auto">${p.watchlist.last
+          ? `${p.watchlist.last.seen} on the watchlist · ${p.watchlist.last.added} added last time${p.watchlist.last.waiting ? ` · ${p.watchlist.last.waiting} more next time` : ""}${p.watchlist.last.unmatched ? ` · ${p.watchlist.last.unmatched} couldn't be matched` : ""} · read ${stamp(p.watchlist.last.ts)}`
+          : "Not read yet."} Only the watchlist of the Plex account this token belongs to. Up to 10 titles are added at a time.</span>
+          <button class="btn line small" type="button" data-pwlsync>Sync now</button></div>
+        ${p.watchlist.last && p.watchlist.last.error ? html`<p class="lib-warn" style="margin:0">Last attempt failed: ${p.watchlist.last.error}</p>` : ""}
         ${p.scans.length ? html`<h4 style="margin:6px 0 0">Recent scans</h4><div class="pk-list">${p.scans.slice(0, 6).map((x) =>
           html`<div class="pk-row"><span class="when mono muted" style="min-width:120px">${stamp(x.ts)}</span>
             <span class="fname"><span class="mono" style="font-size:12.5px;overflow-wrap:anywhere">${x.path}</span>${x.error ? html`<span class="lib-warn">${x.error}</span>` : ""}</span>
@@ -176,6 +184,22 @@ export async function render(el) {
         s = await api.get("/api/settings");
         await plexCard();
       } catch (err) { toast(err.message, "err"); }
+    });
+    const wl = box.querySelector("[data-pwl]");
+    if (wl) wl.addEventListener("change", async () => {
+      try {
+        await api.put("/api/plex/watchlist", { on: wl.checked });
+        toast(wl.checked ? "Watchlist sync is on. It's read at the next check, or use Sync now." : "Watchlist sync is off.");
+      } catch (err) { wl.checked = !wl.checked; toast(err.message, "err"); }
+    });
+    const wls = box.querySelector("[data-pwlsync]");
+    if (wls) wls.addEventListener("click", async () => {
+      wls.disabled = true;
+      try {
+        const r = await api.post("/api/plex/watchlist/sync");
+        toast(r.added.length ? `Now monitoring ${r.added.length}: ${r.added.slice(0, 4).join(", ")}${r.added.length > 4 ? "…" : ""}` : `Nothing new on the watchlist (${r.seen} on it).`);
+        await plexCard();
+      } catch (err) { toast(err.message, "err"); wls.disabled = false; }
     });
     const ws = box.querySelector("[data-pwsync]");
     if (ws) ws.addEventListener("click", async () => {
