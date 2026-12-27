@@ -988,6 +988,10 @@ def test_filebrowser_path_safety(tmp_path, monkeypatch):
     (root / "dl" / "ep.mkv").write_bytes(b"x" * 1000)
     os.symlink(str(outside), str(root / "escape"))
     monkeypatch.setenv("BROWSE_ROOT", str(root))
+    # keep the settings store in the test's own directory: without this the
+    # default /config/cascade.db was created when the suite ran as root, and
+    # the BROWSE_ROOT it stored broke the next run
+    monkeypatch.setenv("EVENTS_FILE", str(tmp_path / "config" / "events.jsonl"))
     import importlib
     from faucet import config as cfgmod
     importlib.reload(cfgmod)

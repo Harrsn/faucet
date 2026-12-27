@@ -143,3 +143,69 @@ def test_native_form_post_never_signs_in(env):
     r = c.post("/login", data={"username": "x", "password": "y"})
     assert r.status_code == 303 and r.headers["location"] == "/login?retry=1"
     assert "faucet_session" not in c.cookies
+
+
+def _admin_with_2fa(env):
+    c = env.client()
+    c.post("/api/auth/register", json={"username": "admin", "password": "adminpass123"})
+    c.post("/api/auth/login", json={"username": "admin", "password": "adminpass123"})
+    env.csrf(c)
+    return _enable(env, c, "adminpass123")
+
+
+def _ticket(env, c):
+    r = c.post("/api/auth/login", json={"username": "admin", "password": "adminpass123"}).json()
+    assert r["status"] == "mfa_required"
+    return r["ticket"]
+
+
+def test_a_ticket_is_good_for_five_wrong_codes(env):
+    secret, _codes, used = _admin_with_2fa(env)
+    env.monkeypatch.setenv("LOGIN_MAX_FAILED", "0")          # isolate the per-ticket limit
+    env.monkeypatch.setenv("LOGIN_IP_MAX_FAILED", "0")
+    d = env.client()
+    t = _ticket(env, d)
+    wrong = "000000" if "000000" not in (used, env.mfa.code_at(secret)) else "111111"
+    for _ in range(5):
+        r = d.post("/api/auth/login/mfa", json={"ticket": t, "code": wrong})
+        assert r.status_code == 401 and "didn't work" in r.json()["detail"]
+    # the sixth try is refused before the code is even looked at
+    r = d.post("/api/auth/login/mfa", json={"ticket": t, "code": wrong})
+    assert r.status_code == 401 and "password again" in r.json()["detail"]
+    assert "faucet_session" not in d.cookies
+
+
+def test_wrong_codes_count_toward_the_account_lock(env):
+    """A known password must not reset the failure count before each batch
+    of code guesses: the account lock is the only limit that doesn't depend
+    on the caller's address."""
+    secret, _codes, used = _admin_with_2fa(env)
+    env.monkeypatch.setenv("LOGIN_MAX_FAILED", "0")
+    env.monkeypatch.setenv("LOGIN_IP_MAX_FAILED", "0")
+    env.monkeypatch.setattr(env.m["auth"], "MAX_FAILED", 6)
+    wrong = "000000" if "000000" not in (used, env.mfa.code_at(secret)) else "111111"
+    d = env.client()
+    for _ in range(2):                                        # 2 password steps x 3 wrong codes
+        t = _ticket(env, d)
+        for _ in range(3):
+            assert d.post("/api/auth/login/mfa", json={"ticket": t, "code": wrong}).status_code == 401
+    assert env.m["auth"].is_locked(env.m["auth"].get_user_by_name("admin"))
+    r = d.post("/api/auth/login", json={"username": "admin", "password": "adminpass123"})
+    assert r.status_code == 429
+
+
+def test_a_completed_sign_in_clears_the_failure_count(env):
+    secret, _codes, _used = _admin_with_2fa(env)
+    env.monkeypatch.setenv("LOGIN_MAX_FAILED", "0")
+    env.monkeypatch.setenv("LOGIN_IP_MAX_FAILED", "0")
+    auth = env.m["auth"]
+    d = env.client()
+    d.post("/api/auth/login", json={"username": "admin", "password": "nope-nope"})
+    assert auth.get_user_by_name("admin")["failed_logins"] == 1
+    t = _ticket(env, d)                                       # right password, code still owed
+    assert auth.get_user_by_name("admin")["failed_logins"] == 1
+    with env.m["db"].connect() as c:                          # let the current code be used again
+        c.execute("UPDATE user_mfa SET last_step=0")
+    r = d.post("/api/auth/login/mfa", json={"ticket": t, "code": env.mfa.code_at(secret)})
+    assert r.status_code == 200
+    assert auth.get_user_by_name("admin")["failed_logins"] == 0

@@ -381,12 +381,21 @@ def auth_login_mfa(body: MfaLoginIn, request: Request, response: Response):
     wait = netutil.login_blocked(ip, user["username"])
     if wait:
         raise _retry_after(wait)
+    if auth.is_locked(user):
+        raise _retry_after(auth.LOCK_MINUTES * 60)
+    # each ticket is good for a handful of guesses, whatever address they
+    # come from; after that the password step has to be repeated
+    if netutil.mfa_ticket_blocked(body.ticket):
+        raise HTTPException(401, "That sign-in expired — enter your password again.")
     kind = mfa.verify(user["id"], body.code)
     if not kind:
         netutil.login_failed(ip, user["username"])
+        netutil.mfa_ticket_failed(body.ticket)
+        auth.note_failure(user["id"])           # counts toward the account lock
         log.warning("wrong two-factor code for %r from %s", user["username"][:60], ip)
         raise HTTPException(401, "That code didn't work. Codes change every 30 seconds.")
     netutil.login_succeeded(ip, user["username"])
+    auth.clear_failures(user["id"])
     signed = auth.create_session(user["id"], ip, request.headers.get("user-agent", ""))
     _set_session_cookies(response, signed, _secure_request(request))
     left = mfa.status(user["id"])["recovery_left"]
