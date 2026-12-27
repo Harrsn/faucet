@@ -285,6 +285,12 @@ def check_fulfilled() -> list[dict]:
         log.warning("request-ready notification failed: %s", e)
     for r in done:
         log.info("request %s fulfilled: %s", r["id"], r["title"])
+        try:                                     # the requester's own devices
+            from . import webpush
+            webpush.notify_user(r.get("user_id"), "Ready to watch", f"{r['title']} is in the library.",
+                                "/#/requests", f"request-{r['id']}")
+        except Exception as e:                   # noqa: BLE001
+            log.warning("push for request %s failed: %s", r["id"], e)
     return done
 
 

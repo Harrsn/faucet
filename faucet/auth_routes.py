@@ -135,6 +135,17 @@ class RequestIn(BaseModel):
 
 # ── request / approval flow ─────────────────────────────────────────────────
 
+def _tell_requester(req_id: int, decider: dict, title: str, body: str) -> None:
+    """Push the outcome of a request to whoever asked (unless they decided it
+    themselves)."""
+    from . import db, webpush
+    with db.connect() as c:
+        r = c.execute("SELECT user_id, title FROM requests WHERE id=?", (req_id,)).fetchone()
+    if r and r["user_id"] and r["user_id"] != decider.get("id"):
+        webpush.notify_async(webpush.notify_user, r["user_id"], title,
+                             body.format(title=r["title"]), "/#/requests", f"request-{req_id}")
+
+
 @router.post("/api/requests")
 def create_request_ep(body: RequestIn, request: Request,
                       user: dict = Depends(require_user)):
@@ -148,6 +159,11 @@ def create_request_ep(body: RequestIn, request: Request,
         raise HTTPException(400, out["error"])
     if out.get("status") == "limit_reached":
         raise HTTPException(429, out["error"])
+    if out.get("status") == "pending":
+        from . import webpush
+        webpush.notify_async(webpush.notify_admins, "New request",
+                             f"{user['username']} asked for {body.title}", "/#/requests",
+                             "requests", except_user=user["id"])
     return out
 
 
@@ -178,7 +194,10 @@ def approve_request_ep(req_id: int, request: Request,
                        admin: dict = Depends(require_admin)):
     verify_csrf(request)
     from . import requests_flow
-    return requests_flow.approve_request(req_id, decider=admin)
+    out = requests_flow.approve_request(req_id, decider=admin)
+    if out.get("status") == "approved":
+        _tell_requester(req_id, admin, "Request approved", "{title} is on its way.")
+    return out
 
 
 @router.post("/api/requests/{req_id}/decline")
@@ -186,7 +205,10 @@ def decline_request_ep(req_id: int, request: Request,
                        admin: dict = Depends(require_admin)):
     verify_csrf(request)
     from . import requests_flow
-    return requests_flow.decline_request(req_id, decider=admin)
+    out = requests_flow.decline_request(req_id, decider=admin)
+    if out.get("status") == "declined":
+        _tell_requester(req_id, admin, "Request declined", "{title} won't be added.")
+    return out
 
 
 @router.delete("/api/requests/{req_id}")
@@ -383,6 +405,9 @@ def auth_register(body: RegisterIn, request: Request):
         return {"status": "ok", "invited": True,
                 "message": "Account created. You can sign in now."}
     _audit("auth.register", request, user, detail="waiting for approval")
+    from . import webpush
+    webpush.notify_async(webpush.notify_admins, "Account waiting for approval",
+                         f"{user.get('username')} asked for an account", "/#/settings/users", "accounts")
     return {"status": "ok", "pending": True,
             "message": "Account created and awaiting admin approval."}
 
@@ -700,6 +725,60 @@ def auth_reset_consume(body: ResetConsumeIn, request: Request):
     return {"status": "ok"}
 
 
+# ── notifications on this device (Web Push) ─────────────────────────────────
+
+class PushSubIn(BaseModel):
+    endpoint: str
+    p256dh: str
+    auth: str
+
+
+class PushEndpointIn(BaseModel):
+    endpoint: str
+
+
+@router.get("/api/me/push")
+def me_push(user: dict = Depends(require_user)):
+    """The key a browser subscribes with, and the endpoints already on."""
+    from . import webpush
+    return {"public_key": webpush.public_key(),
+            "endpoints": [s["endpoint"] for s in webpush.subscriptions(user["id"])]}
+
+
+@router.post("/api/me/push/subscribe")
+def me_push_subscribe(body: PushSubIn, request: Request, user: dict = Depends(require_user)):
+    verify_csrf(request)
+    from . import db, webpush
+    try:
+        webpush.subscribe(user["id"], body.endpoint, body.p256dh, body.auth,
+                          request.headers.get("user-agent", ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    # push services want a contact for the sender: this site's own address
+    if _secure_request(request) and request.url.hostname:
+        db.set_setting("_vapid_subject", f"https://{request.url.hostname}")
+    return {"status": "ok"}
+
+
+@router.post("/api/me/push/unsubscribe")
+def me_push_unsubscribe(body: PushEndpointIn, request: Request, user: dict = Depends(require_user)):
+    verify_csrf(request)
+    from . import webpush
+    return {"removed": webpush.unsubscribe(user["id"], body.endpoint)}
+
+
+@router.post("/api/me/push/test")
+def me_push_test(request: Request, user: dict = Depends(require_user)):
+    """Send a test notification to this account's devices."""
+    verify_csrf(request)
+    from . import webpush
+    out = webpush.notify_user(user["id"], "Faucet", "Notifications are working on this device.",
+                              "/#/account", "test")
+    if not (out["sent"] or out["gone"] or out["failed"]):
+        raise HTTPException(400, "No device has notifications turned on.")
+    return out
+
+
 # ── where you're signed in ──────────────────────────────────────────────────
 
 @router.get("/api/me/sessions")
@@ -871,5 +950,7 @@ def admin_delete_user(uid: int, request: Request,
         raise HTTPException(400, "You can't delete your own account.")
     gone = _target(uid)
     auth.delete_user(uid)
+    from . import webpush
+    webpush.forget_user(uid)
     _audit("user.deleted", request, admin, gone)
     return {"status": "ok"}

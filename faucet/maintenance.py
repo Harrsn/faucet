@@ -25,7 +25,7 @@ from . import db
 log = logging.getLogger("faucet.maintenance")
 
 # never leave a backup: live sessions and reset tokens are bearer credentials
-_STRIP_TABLES = ("sessions", "reset_tokens")
+_STRIP_TABLES = ("sessions", "reset_tokens", "push_subscriptions")
 
 
 # ── database backup ─────────────────────────────────────────────────────────
