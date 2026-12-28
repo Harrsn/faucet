@@ -9,6 +9,7 @@ export const links = {
   discover: "#/discover",
   calendar: "#/calendar",
   requests: "#/requests",
+  problems: "#/problems",
   activity: "#/activity",
   wanted: "#/wanted",
   indexers: "#/settings/integrations",

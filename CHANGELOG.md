@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.16.0 — 2026-12-28
+
+### Added
+
+- **Report a problem.** Every episode that is on disk has a flag button, and
+  the movie page has *Report a problem*: won't play or looks bad, no sound
+  or wrong language, subtitles missing or wrong, wrong episode or movie, or
+  something else, with an optional note. Members see their own reports
+  under **Problems** in the sidebar and can withdraw an open one.
+- **A problems queue for admins** (sidebar → Problems, with a count of open
+  reports and a push when one arrives). Each open report shows who sent it,
+  the file and the release it came from, and one-click fixes:
+  - *Get a different copy*: the file and its sidecars move to
+    `_superseded/` (nothing is deleted), the release stays blocklisted, and
+    the title goes back on the wanted list, even for a show set to "future
+    only" or limited to other seasons. For an episode a hunt starts at once.
+  - *Different subtitle* (when an OpenSubtitles key is saved): replaces
+    `<video>.<lang>.srt` with the next-best result. Faucet now remembers
+    which subtitle files it has used per video, so the same one is never
+    handed back.
+  - *Close…* as fixed or nothing-to-fix, with a note. The reporter gets a
+    push either way. Closed reports can be reopened.
+- Fixes are written to the security log (`problem.fix`).
+
+### Notes
+
+- A member can only report titles in libraries they can see, has at most
+  10 reports open at a time, and a repeat of the same complaint about the
+  same title updates the existing report.
+- New tables `problems` and `subtitle_used`, created on first use.
+
 ## 2.15.0 — 2026-12-28
 
 ### Added

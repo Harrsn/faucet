@@ -8,6 +8,7 @@ import { wireMenu } from "../ui/menu.js";
 import { confirmDialog } from "../ui/modal.js";
 import { enhanceRails, rail } from "../ui/rail.js";
 import { releaseSearch } from "../ui/releases.js";
+import { reportProblem } from "../ui/report.js";
 import { toast } from "../ui/toast.js";
 
 export const title = "Show";
@@ -148,6 +149,7 @@ export async function render(el, ctx) {
           <span class="txt"><span class="k">E${String(e.episode).padStart(2, "0")}${e.air_date ? ` · ${day(e.air_date)}` : ""}</span>
             <b>${e.title || `Episode ${e.episode}`}</b><span class="d">${epDetail(e)}</span></span>
           <span class="status ${e.upgrade && e.status !== "downloading" ? "upgrade" : e.status}">${e.upgrade && e.status === "have" ? "Upgrade" : LABEL[e.status] || e.status}</span>
+          ${e.status === "have" ? html`<button class="icon-btn" type="button" data-report="${e.episode}" title="Report a problem" aria-label="Report a problem with ${sxe(sn.season, e.episode)}">${icons.flag}</button>` : ""}
           ${admin && e.aired ? html`<button class="icon-btn" type="button" data-ep="${e.episode}" aria-label="Search releases for ${sxe(sn.season, e.episode)}">${icons.search}</button>` : ""}
         </div>`)}</div>`;
   }
@@ -214,6 +216,9 @@ export async function render(el, ctx) {
   }
 
   function wireEpisodes(box) {
+    box.querySelectorAll("[data-report]").forEach((b) => b.addEventListener("click", () =>
+      reportProblem({ kind: "episode", title_id: sid, season, episode: Number(b.dataset.report),
+        label: `${d.series.title} ${sxe(season, Number(b.dataset.report))}` })));
     box.querySelectorAll("[data-ep]").forEach((b) => b.addEventListener("click", () => {
       const ep = Number(b.dataset.ep);
       releaseSearch({

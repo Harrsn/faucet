@@ -189,9 +189,9 @@ def test(cfg: dict | None = None) -> dict:
                                f" · {d.get('total_count', 0)} results for a test search"}
 
 
-def _best(results: list[dict]) -> int | None:
-    """The file id of the most trustworthy result: human-made before machine,
-    not hearing-impaired before hearing-impaired, then most downloaded."""
+def _ranked(results: list[dict]) -> list[int]:
+    """File ids, most trustworthy first: human-made before machine, not
+    hearing-impaired before hearing-impaired, then most downloaded."""
     scored = []
     for r in results:
         a = r.get("attributes") or {}
@@ -201,11 +201,22 @@ def _best(results: list[dict]) -> int | None:
         scored.append(((bool(a.get("ai_translated")) or bool(a.get("machine_translated")),
                         bool(a.get("hearing_impaired")), -int(a.get("download_count") or 0)),
                        files[0]["file_id"]))
-    return min(scored)[1] if scored else None
+    return [fid for _, fid in sorted(scored)]
+
+
+def _best(results: list[dict]) -> int | None:
+    ranked = _ranked(results)
+    return ranked[0] if ranked else None
 
 
 def find(kind: str, tmdb_id: int, lang: str, season: int | None = None, episode: int | None = None,
          cfg: dict | None = None, token: str | None = None) -> int | None:
+    ranked = find_all(kind, tmdb_id, lang, season, episode, cfg, token)
+    return ranked[0] if ranked else None
+
+
+def find_all(kind: str, tmdb_id: int, lang: str, season: int | None = None, episode: int | None = None,
+             cfg: dict | None = None, token: str | None = None) -> list[int]:
     cfg = cfg or config()
     if kind == "movie":
         params = {"languages": lang, "order_by": "download_count", "tmdb_id": tmdb_id}
@@ -214,7 +225,7 @@ def find(kind: str, tmdb_id: int, lang: str, season: int | None = None, episode:
                   "parent_tmdb_id": tmdb_id, "season_number": season}
     # the API wants parameters in alphabetical order (it redirects otherwise)
     d = _call("GET", "/subtitles", cfg, token, params=dict(sorted(params.items())))
-    return _best(d.get("data") or [])
+    return _ranked(d.get("data") or [])
 
 
 def download(file_id: int, cfg: dict | None = None, token: str | None = None) -> bytes:
@@ -260,6 +271,67 @@ def ensure_schema(c) -> None:
               "  tries   INTEGER NOT NULL DEFAULT 0,"
               "  last_ts TEXT,"
               "  PRIMARY KEY (path, lang))")
+    # which OpenSubtitles files have been used for a video, so "a different
+    # subtitle" never hands back one that was already tried
+    c.execute("CREATE TABLE IF NOT EXISTS subtitle_used ("
+              "  path    TEXT NOT NULL,"
+              "  lang    TEXT NOT NULL,"
+              "  file_id INTEGER NOT NULL,"
+              "  ts      TEXT,"
+              "  PRIMARY KEY (path, lang, file_id))")
+
+
+def _used(path: str, lang: str) -> set[int]:
+    with db.connect() as c:
+        ensure_schema(c)
+        return {r["file_id"] for r in c.execute("SELECT file_id FROM subtitle_used WHERE path=? AND lang=?",
+                                                (path, lang))}
+
+
+def _mark_used(path: str, lang: str, file_id: int) -> None:
+    with db.connect() as c:
+        ensure_schema(c)
+        c.execute("INSERT OR IGNORE INTO subtitle_used (path, lang, file_id, ts) VALUES (?,?,?,?)",
+                  (path, lang, int(file_id), _now()))
+
+
+def replace(video: Path, kind: str, tmdb_id: int, season: int | None = None,
+            episode: int | None = None) -> list[str]:
+    """Swap this video's Faucet-named subtitle for the next-best one, in the
+    first configured language that has another. Returns the languages
+    replaced ([] when there is no alternative). Raises SubtitleError,
+    QuotaReached or OSError."""
+    cfg = config()
+    if not cfg["api_key"]:
+        raise SubtitleError("No OpenSubtitles API key is saved yet.")
+    token = _token(cfg)
+    for lang in cfg["langs"]:
+        used = _used(str(video), lang)
+        current = video.with_name(f"{video.stem}.{lang}.srt")
+        try:
+            have = current.read_bytes() if current.exists() else None
+        except OSError:
+            have = None
+        for file_id in find_all(kind, tmdb_id, lang, season, episode, cfg, token):
+            if file_id in used:
+                continue
+            body = download(file_id, cfg, token)
+            _mark_used(str(video), lang, file_id)
+            if have is not None and body.strip() == have.strip():
+                continue                         # the one already there, fetched before ids were kept
+            dest = _write(video, lang, body)
+            with db.connect() as c:
+                c.execute("INSERT INTO subtitle_tries (path, lang, status, tries, last_ts) VALUES (?,?,'found',1,?) "
+                          "ON CONFLICT(path, lang) DO UPDATE SET status='found', last_ts=excluded.last_ts",
+                          (str(video), lang, _now()))
+            try:
+                from . import plex
+                if plex.enabled():
+                    plex.scan_files([str(dest)])
+            except Exception as e:               # noqa: BLE001
+                log.debug("Plex scan after subtitle swap failed: %s", e)
+            return [lang]
+    return []
 
 
 def has_sidecar(video: Path, lang: str) -> bool:
@@ -359,6 +431,7 @@ def run(limit: int | None = None, force: bool = False) -> dict:
                     out["none"] += 1
                     continue
                 dest = _write(video, lang, download(file_id, cfg, token))
+                _mark_used(item["path"], lang, file_id)
                 note(item["path"], lang, "found")
                 written.append(str(dest))
                 out["fetched"].append(f"{item['label']} ({lang})")
