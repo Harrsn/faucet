@@ -45,6 +45,7 @@ export async function render(el, ctx) {
         ${u.role !== "admin" ? html`<button type="button" data-a="libs" data-u="${u.id}">Library access…</button>` : ""}
         <button type="button" data-a="reset" data-u="${u.id}">Password reset link…</button>
         ${u.status === "active" ? html`<button type="button" data-a="signout" data-u="${u.id}">Sign out everywhere…</button>` : ""}
+        ${u.role !== "admin" ? html`<button type="button" data-a="limit" data-u="${u.id}">Request limit…</button>` : ""}
         ${u.mfa && u.id !== me ? html`<button type="button" data-a="mfa" data-u="${u.id}">Reset two-factor & passkeys…</button>` : ""}
         ${u.id !== me ? html`<button type="button" class="danger" data-a="delete" data-u="${u.id}">Delete…</button>` : ""}
       </div></details></div>`;
@@ -94,6 +95,9 @@ export async function render(el, ctx) {
       } else if (a === "mfa") {
         if (!await confirmDialog(`Reset ${u.username}'s two-factor sign-in?`, "For a lost phone: their passkeys are removed and they sign in with just their password" + (u.role === "admin" ? " and are asked to set it up again straight away." : ", and can set it up again from their account."), "Reset", true)) return;
         await api.post(`/api/admin/users/${u.id}/2fa/reset`);
+      } else if (a === "limit") {
+        requestLimit(u, () => render(el, ctx));
+        return;
       } else if (a === "signout") {
         if (!await confirmDialog(`Sign ${u.username} out everywhere?`, u.id === me ? "Every browser and device is signed out, this one included." : "Every browser and device they're signed in on is signed out. Their password still works.", "Sign out", true)) return;
         const r = await api.post(`/api/admin/users/${u.id}/sessions/revoke`);
@@ -168,10 +172,29 @@ const EVENTS = {
   "session.revoked": "Session signed out", "session.revoked_others": "Other sessions signed out",
   "session.revoked_all": "Signed out everywhere", "user.created": "Account created", "user.status": "Account status changed",
   "user.role": "Role changed", "user.deleted": "Account deleted", "user.reset_link": "Reset link created",
-  "user.autoapprove": "Request auto-approval changed", "user.libraries": "Library access changed",
+  "user.autoapprove": "Request auto-approval changed", "user.request_limit": "Request limit changed", "user.libraries": "Library access changed",
   "invite.created": "Invite created", "invite.revoked": "Invite revoked", "invite.used": "Joined with an invite",
   "settings.registration": "Sign-ups setting changed",
 };
+
+function requestLimit(u, done) {
+  const cur = u.request_limit;
+  const m = openModal({ title: `Request limit · ${u.username}`, body: html`<div class="stack">
+    <label class="check"><input type="radio" name="rl" value="general"${cur == null ? raw(" checked") : ""}><span>The general limit <span class="muted">· Settings → General → Requests</span></span></label>
+    <label class="check"><input type="radio" name="rl" value="none"${cur != null && cur < 0 ? raw(" checked") : ""}><span>No limit</span></label>
+    <label class="check"><input type="radio" name="rl" value="own"${cur != null && cur >= 0 ? raw(" checked") : ""}><span>Their own limit:
+      <input class="field" type="number" min="0" max="500" data-n value="${cur != null && cur >= 0 ? cur : 5}" style="width:90px;display:inline-block;margin-left:8px"> <span class="muted">per period (0 = can't request)</span></span></label>
+    <div class="acts" style="justify-content:flex-end"><button class="btn line" type="button" data-cancel>Cancel</button>
+      <button class="btn" type="button" data-save>Save</button></div></div>` });
+  const b = m.body;
+  b.querySelector("[data-cancel]").addEventListener("click", () => m.close());
+  b.querySelector("[data-save]").addEventListener("click", async () => {
+    const which = b.querySelector('[name="rl"]:checked').value;
+    const limit = which === "general" ? null : which === "none" ? -1 : Number(b.querySelector("[data-n]").value);
+    try { await api.post(`/api/admin/users/${u.id}/request-limit`, { limit }); m.close(); toast("Saved."); done(); }
+    catch (err) { toast(err.message, "err"); }
+  });
+}
 
 function newInvite(done) {
   const opt = (kind) => html`<option value="">The default ${kind === "tv" ? "TV" : "Movies"} library</option>

@@ -24,6 +24,7 @@ approved and added immediately.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 from datetime import datetime, timedelta
@@ -47,9 +48,17 @@ def _int(key: str, default: int) -> int:
 def quota(user: dict) -> dict:
     """How many requests this user may still make: {limit, days, used, left,
     next}. limit 0 = unlimited (left is None). `next` is when the oldest
-    counted request stops counting, once the limit is reached."""
+    counted request stops counting, once the limit is reached. A member's own
+    limit (users.request_limit: a number, or -1 for none) beats the general
+    one. Votes on other people's requests never count."""
     limit = max(0, _int("REQUEST_LIMIT", 0))
+    own = (user or {}).get("request_limit")
     days = max(1, _int("REQUEST_LIMIT_DAYS", 7))
+    if own is not None:
+        if int(own) == 0 and (user or {}).get("role") != "admin":
+            # their own limit is zero: requesting is switched off for them
+            return {"limit": 0, "days": days, "used": 0, "left": 0, "next": None, "blocked": True}
+        limit = 0 if int(own) < 0 else int(own)
     if not limit or (user or {}).get("role") == "admin" or not (user or {}).get("id"):
         return {"limit": 0, "days": days, "used": 0, "left": None, "next": None}
     since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
@@ -82,9 +91,62 @@ def _existing_library_match(media_type: str, tmdb_id: int) -> dict | None:
     return None
 
 
+def _seasons(raw) -> list[int] | None:
+    """A request's seasons as a sorted list (None = the whole show)."""
+    import json
+    if raw is None or raw == "":
+        return None
+    try:
+        vals = json.loads(raw) if isinstance(raw, str) else list(raw)
+        out = sorted({int(x) for x in vals if 0 < int(x) < 200})
+    except (ValueError, TypeError):
+        return None
+    return out or None
+
+
+def ensure_votes_schema(c) -> None:
+    c.execute("CREATE TABLE IF NOT EXISTS request_votes ("
+              "  request_id INTEGER NOT NULL,"
+              "  user_id    INTEGER NOT NULL,"
+              "  ts         TEXT,"
+              "  PRIMARY KEY (request_id, user_id))")
+
+
+def vote(req_id: int, user: dict) -> dict:
+    """Add this user's +1 to someone else's open request (idempotent).
+    {"status": "voted" | "already_requested" | "not_found", "votes": n}."""
+    with db.connect() as c:
+        ensure_votes_schema(c)
+        r = c.execute("SELECT user_id, status FROM requests WHERE id=?", (req_id,)).fetchone()
+        if not r or r["status"] not in ("pending", "approved"):
+            return {"status": "not_found"}
+        mine = r["user_id"] == user["id"]
+        new = False
+        if not mine:
+            new = c.execute("INSERT OR IGNORE INTO request_votes (request_id, user_id, ts) VALUES (?,?,?)",
+                            (req_id, user["id"], _now())).rowcount > 0
+        n = c.execute("SELECT COUNT(*) AS n FROM request_votes WHERE request_id=?", (req_id,)).fetchone()["n"]
+    return {"status": "voted" if new else "already_requested", "request_id": req_id,
+            "request_status": r["status"], "votes": n}
+
+
+def unvote(req_id: int, user: dict) -> bool:
+    with db.connect() as c:
+        ensure_votes_schema(c)
+        return c.execute("DELETE FROM request_votes WHERE request_id=? AND user_id=?",
+                         (req_id, user["id"])).rowcount > 0
+
+
+def voters(req_id: int) -> list[int]:
+    with db.connect() as c:
+        ensure_votes_schema(c)
+        return [r["user_id"] for r in c.execute(
+            "SELECT user_id FROM request_votes WHERE request_id=?", (req_id,))]
+
+
 def create_request(user: dict, media_type: str, tmdb_id: int, title: str,
                    year: int | None = None, poster: str | None = None,
-                   profile_id: int | None = None) -> dict:
+                   profile_id: int | None = None, seasons: list[int] | None = None) -> dict:
     """Create a request for a user. Auto-approves if the user is trusted.
     Returns {status, request_id, auto_approved, already_*}."""
     media_type = "tv" if media_type in ("tv", "series") else "movie"
@@ -105,9 +167,18 @@ def create_request(user: dict, media_type: str, tmdb_id: int, title: str,
         year = year if isinstance(year, int) and 1870 <= year <= 2100 else None
         poster = None
 
+    want = _seasons(seasons) if media_type == "tv" else None
+
     # already in the library?
     match = _existing_library_match(media_type, tmdb_id)
-    if match:
+    more = False
+    if match and match["kind"] in ("tv", "series", "show"):
+        # the show is here but limited to some seasons: asking for others, or
+        # for all of it, is a real request, not "already available"
+        from . import series as series_mod
+        cur = series_mod.seasons_only(series_mod.get_series(match["id"]))
+        more = cur is not None and (want is None or not set(want) <= cur)
+    if match and not more:
         from . import access
         vis = (access.visible_series_ids if match["kind"] in ("tv", "series", "show")
                else access.visible_movie_ids)(user)
@@ -124,11 +195,22 @@ def create_request(user: dict, media_type: str, tmdb_id: int, title: str,
             "SELECT id, status FROM requests WHERE tmdb_id=? AND media_type=? "
             "AND status IN ('pending','approved','fulfilled')",
             (tmdb_id, media_type)).fetchone()
-        if dup:
-            return {"status": "already_requested", "request_id": dup["id"],
-                    "request_status": dup["status"]}
+    if dup and not more:
+        covered = True
+        if want and dup["status"] != "fulfilled":
+            with db.connect() as c:
+                have = _seasons(c.execute("SELECT seasons FROM requests WHERE id=?", (dup["id"],)).fetchone()["seasons"])
+            covered = have is None or set(want) <= set(have)
+        if covered:
+            if dup["status"] == "fulfilled":
+                return {"status": "already_requested", "request_id": dup["id"], "request_status": "fulfilled"}
+            # someone has already asked: add this person's +1 instead
+            return vote(dup["id"], user)
 
     q = quota(user)
+    if q.get("blocked"):
+        return {"status": "limit_reached", "quota": q,
+                "error": "Requests are turned off for your account. Ask the admin."}
     if q["limit"] and q["left"] <= 0:
         per = "day" if q["days"] == 1 else "week" if q["days"] == 7 else f"{q['days']} days"
         return {"status": "limit_reached", "quota": q,
@@ -138,9 +220,9 @@ def create_request(user: dict, media_type: str, tmdb_id: int, title: str,
     with db.connect() as c:
         cur = c.execute(
             "INSERT INTO requests (ts, user, user_id, media_type, tmdb_id, title, "
-            "year, poster, status) VALUES (?,?,?,?,?,?,?,?,'pending')",
+            "year, poster, status, seasons) VALUES (?,?,?,?,?,?,?,?,'pending',?)",
             (_now(), user.get("username"), user["id"], media_type, tmdb_id,
-             title, year, poster))
+             title, year, poster, json.dumps(want) if want else None))
         req_id = cur.lastrowid
 
     # trusted users skip the queue
@@ -184,9 +266,16 @@ def approve_request(req_id: int, decider: dict, profile_id: int | None = None) -
     try:
         if r["media_type"] == "tv":
             from . import series as series_mod
+            with db.connect() as c:
+                existed = c.execute("SELECT 1 FROM series WHERE tmdb_id=?", (r["tmdb_id"],)).fetchone()
             sid = series_mod.add_series(r["tmdb_id"], r["title"], r.get("year"),
                                         r.get("poster"), profile_id)
             _file_for_requester(requester, "tv", sid)
+            want = _seasons(r.get("seasons"))
+            if not existed:
+                series_mod.set_seasons(sid, want)        # a new show: just what was asked for
+            else:
+                series_mod.widen_seasons(sid, want)      # an existing one: never narrowed
             series_mod.reconcile(sid)
             link = {"series_id": sid}
         else:
@@ -220,7 +309,9 @@ def decline_request(req_id: int, decider: dict) -> dict:
 
 def delete_request(req_id: int) -> None:
     with db.connect() as c:
+        ensure_votes_schema(c)
         c.execute("DELETE FROM requests WHERE id=?", (req_id,))
+        c.execute("DELETE FROM request_votes WHERE request_id=?", (req_id,))
 
 
 def list_requests(user: dict, scope: str = "auto") -> list[dict]:
@@ -235,7 +326,30 @@ def list_requests(user: dict, scope: str = "auto") -> list[dict]:
         else:
             rows = c.execute("SELECT * FROM requests ORDER BY "
                              "CASE status WHEN 'pending' THEN 0 ELSE 1 END, id DESC").fetchall()
-    return [dict(r) for r in rows]
+        ensure_votes_schema(c)
+        counts = {r["request_id"]: r["n"] for r in c.execute(
+            "SELECT request_id, COUNT(*) AS n FROM request_votes GROUP BY request_id")}
+        mine = {r["request_id"] for r in c.execute(
+            "SELECT request_id FROM request_votes WHERE user_id=?", (user["id"],))}
+        if own_only and mine:
+            # requests this member added their vote to sit beside their own
+            have = {r["id"] for r in rows}
+            extra = [i for i in mine if i not in have]
+            if extra:
+                rows = list(rows) + c.execute(
+                    "SELECT * FROM requests WHERE id IN (%s)" % ",".join("?" * len(extra)), extra).fetchall()
+                rows.sort(key=lambda r: -r["id"])
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["seasons"] = _seasons(d.get("seasons"))
+        d["votes"] = counts.get(d["id"], 0)
+        d["voted"] = d["id"] in mine
+        out.append(d)
+    if not own_only:
+        # the most-wanted waiting request first
+        out.sort(key=lambda d: (d["status"] != "pending", -d["votes"] if d["status"] == "pending" else 0, -d["id"]))
+    return out
 
 
 def _is_ready(c, r: dict) -> bool:
@@ -247,8 +361,14 @@ def _is_ready(c, r: dict) -> bool:
         return bool(m) and m["status"] == "have"
     if not r.get("series_id"):
         return False
-    have = c.execute("SELECT 1 FROM library_episodes WHERE series_id=? LIMIT 1",
-                     (r["series_id"],)).fetchone()
+    want = _seasons(r.get("seasons"))
+    if want:
+        # a season request: something from those seasons has to be here
+        have = c.execute("SELECT 1 FROM library_episodes WHERE series_id=? AND season IN (%s) LIMIT 1"
+                         % ",".join("?" * len(want)), (r["series_id"], *want)).fetchone()
+    else:
+        have = c.execute("SELECT 1 FROM library_episodes WHERE series_id=? LIMIT 1",
+                         (r["series_id"],)).fetchone()
     if not have:
         return False
     # nothing that has aired is still missing (upgrades don't hold it back)
@@ -287,8 +407,9 @@ def check_fulfilled() -> list[dict]:
         log.info("request %s fulfilled: %s", r["id"], r["title"])
         try:                                     # the requester's own devices
             from . import webpush
-            webpush.notify_user(r.get("user_id"), "Ready to watch", f"{r['title']} is in the library.",
-                                "/#/requests", f"request-{r['id']}")
+            for uid in [r.get("user_id"), *voters(r["id"])]:      # whoever asked, and whoever +1'd
+                webpush.notify_user(uid, "Ready to watch", f"{r['title']} is in the library.",
+                                    "/#/requests", f"request-{r['id']}")
         except Exception as e:                   # noqa: BLE001
             log.warning("push for request %s failed: %s", r["id"], e)
     return done

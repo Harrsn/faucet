@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.15.0 — 2026-12-28
+
+### Added
+
+- **Request votes.** Asking for something another member already has
+  waiting no longer ends in "already requested": it adds your vote to
+  theirs. The request shows `+N`, an admin's waiting list is ordered
+  most-wanted first, the request appears under *My requests* for everyone
+  who voted, and they all get the "ready to watch" push. A vote never uses
+  up a request limit. `POST` / `DELETE /api/requests/{id}/vote`.
+- **A request limit per member** (Users → ⋯ → *Request limit…*): the general
+  limit, no limit, or a number of their own for the same period. Zero turns
+  requesting off for that member (they can still vote). Recorded in the
+  security log.
+- **Season requests.** Requesting a show with more than one season asks
+  *the whole show* or *only some seasons*. An approved season request
+  monitors just those seasons: nothing else is hunted, and the request is
+  ready once those seasons are in. The show page says which seasons are
+  monitored, with *Monitor every season* for admins
+  (`POST /api/series/{id}/seasons`).
+  - Asking for further seasons (or all) of a show limited this way is a new
+    request; approving it widens what is monitored. A show monitored in
+    full is never narrowed by a request.
+
+### Changed
+
+- `requests.seasons`, `series.seasons_only` and `users.request_limit` are
+  new nullable columns, added on start. Existing shows and requests are
+  unaffected (null = everything / the general limit).
+
 ## 2.14.0 — 2026-12-27
 
 ### Added

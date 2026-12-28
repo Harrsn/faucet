@@ -309,6 +309,12 @@ def _migrate(c) -> None:
         ("requests", "movie_id", "INTEGER"),
         # fulfilment: when the title landed, and whether the requester has
         # seen that it did (drives the badge on Requests)
+        # season-level requests: a JSON list of season numbers (NULL = the whole show)
+        ("requests", "seasons", "TEXT"),
+        # a show monitored for some seasons only: JSON list (NULL = every season)
+        ("series", "seasons_only", "TEXT"),
+        # a member's own request limit: NULL = the general one, -1 = no limit
+        ("users", "request_limit", "INTEGER"),
         ("requests", "fulfilled_ts", "TEXT"),
         ("requests", "ready_seen", "INTEGER DEFAULT 1"),
         ("users", "can_autoapprove", "INTEGER DEFAULT 0"),
