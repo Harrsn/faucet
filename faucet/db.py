@@ -315,6 +315,8 @@ def _migrate(c) -> None:
         ("series", "seasons_only", "TEXT"),
         # a member's own request limit: NULL = the general one, -1 = no limit
         ("users", "request_limit", "INTEGER"),
+        # "your request is ready" emails: NULL/1 = send, 0 = the member turned them off
+        ("users", "email_notify", "INTEGER"),
         ("requests", "fulfilled_ts", "TEXT"),
         ("requests", "ready_seen", "INTEGER DEFAULT 1"),
         ("users", "can_autoapprove", "INTEGER DEFAULT 0"),

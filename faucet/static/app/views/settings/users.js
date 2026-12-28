@@ -11,11 +11,13 @@ const access = (u) => {
   catch { return null; }
 };
 let libs = [];
+let mailOn = false;
 
 export async function render(el, ctx) {
-  const [d, l, inv] = await Promise.all([api.get("/api/admin/users"), api.get("/api/libraries"),
-    api.get("/api/admin/invites")]);
+  const [d, l, inv, mail] = await Promise.all([api.get("/api/admin/users"), api.get("/api/libraries"),
+    api.get("/api/admin/invites"), api.get("/api/mail").catch(() => ({ ready: false }))]);
   libs = l.libraries;
+  mailOn = !!mail.ready;
   const live = inv.invites.filter((i) => i.state === "active");
   const spent = inv.invites.filter((i) => i.state !== "active").slice(0, 5);
   const libNames = (ids) => (ids && ids.length ? ids.map((id) => (libs.find((x) => x.id === id) || {}).name || "?").join(", ") : "every library");
@@ -110,9 +112,20 @@ export async function render(el, ctx) {
       } else if (a === "reset") {
         const r = await api.post(`/api/admin/users/${u.id}/reset`);
         const link = `${location.origin}${r.reset_path}`;
-        const m = openModal({ title: `Reset link for ${u.username}`, body: html`<p class="muted" style="margin:0 0 10px">Send this to them; it works once and expires. Email delivery comes later.</p>
+        const m = openModal({ title: `Reset link for ${u.username}`, body: html`<p class="muted" style="margin:0 0 10px">Send this to them; it works once and expires.</p>
           <input class="field mono" style="width:100%" readonly value="${link}" data-link>
-          <div class="acts" style="justify-content:flex-end;margin-top:12px"><button class="btn" type="button" data-copy>Copy link</button></div>` });
+          <div class="acts" style="justify-content:flex-end;margin-top:12px">
+            ${r.can_email ? html`<button class="btn line" type="button" data-mail>Email it to ${u.email}</button>` : ""}
+            <button class="btn" type="button" data-copy>Copy link</button></div>` });
+        const mb = m.body.querySelector("[data-mail]");
+        if (mb) mb.addEventListener("click", async () => {
+          mb.disabled = true;
+          try {
+            // a fresh link goes in the email; the one shown here keeps working too
+            const s = await api.post(`/api/admin/users/${u.id}/reset?email=true`);
+            if (s.emailed) { toast(`Sent to ${s.emailed_to}.`); m.close(); } else { toast(s.email_error, "err"); mb.disabled = false; }
+          } catch (err) { toast(err.message, "err"); mb.disabled = false; }
+        });
         m.body.querySelector("[data-copy]").addEventListener("click", async () => {
           try { await navigator.clipboard.writeText(link); toast("Copied."); }
           catch { m.body.querySelector("[data-link]").select(); }
@@ -172,7 +185,7 @@ const EVENTS = {
   "session.revoked": "Session signed out", "session.revoked_others": "Other sessions signed out",
   "session.revoked_all": "Signed out everywhere", "user.created": "Account created", "user.status": "Account status changed",
   "user.role": "Role changed", "user.deleted": "Account deleted", "user.reset_link": "Reset link created",
-  "user.autoapprove": "Request auto-approval changed", "user.request_limit": "Request limit changed", "problem.fix": "Problem report fixed", "user.libraries": "Library access changed",
+  "user.autoapprove": "Request auto-approval changed", "user.request_limit": "Request limit changed", "problem.fix": "Problem report fixed", "invite.emailed": "Invite emailed", "user.reset_emailed": "Reset link emailed", "user.email": "Email address changed", "user.libraries": "Library access changed",
   "invite.created": "Invite created", "invite.revoked": "Invite revoked", "invite.used": "Joined with an invite",
   "settings.registration": "Sign-ups setting changed",
 };
@@ -215,6 +228,8 @@ function newInvite(done) {
       <label class="fld">Movie requests go to<select class="field" data-rmv>${opt("movie")}</select></label>
     </div>
     <label class="check"><input type="checkbox" data-auto><span>Auto-approve their requests</span></label>
+    ${mailOn ? html`<label class="fld">Email the link to <span class="muted">(optional; you still get the link to copy)</span>
+      <input class="field" type="email" data-mailto placeholder="name@example.com"></label>` : ""}
     <div class="acts" style="justify-content:flex-end"><button class="btn line" type="button" data-cancel>Cancel</button>
       <button class="btn" type="button" data-save>Create link</button></div></div>` });
   const b = m.body;
@@ -231,10 +246,13 @@ function newInvite(done) {
       const r = await api.post("/api/admin/invites", { note: b.querySelector("[data-note]").value.trim(),
         days: Number(b.querySelector("[data-days]").value), max_uses: Number(b.querySelector("[data-uses]").value),
         libraries: ids, request_tv_library: num(b.querySelector("[data-rtv]")),
-        request_movie_library: num(b.querySelector("[data-rmv]")), autoapprove: b.querySelector("[data-auto]").checked });
+        request_movie_library: num(b.querySelector("[data-rmv]")), autoapprove: b.querySelector("[data-auto]").checked,
+        email: b.querySelector("[data-mailto]") ? b.querySelector("[data-mailto]").value.trim() || null : null });
       m.close();
       const link = `${location.origin}${r.path}`;
-      const s = openModal({ title: "Invite link", onClose: done, body: html`<p class="muted" style="margin:0 0 10px">Send this to them. It isn't shown again; if it's lost, revoke it and make another.</p>
+      if (r.emailed) toast(`Invite sent to ${r.emailed_to}.`);
+      else if (r.email_error) toast(`The email wasn't sent: ${r.email_error}`, "err");
+      const s = openModal({ title: "Invite link", onClose: done, body: html`<p class="muted" style="margin:0 0 10px">${r.emailed ? `Emailed to ${r.emailed_to}. Here it is as well.` : "Send this to them."} It isn't shown again; if it's lost, revoke it and make another.</p>
         <input class="field mono" style="width:100%" readonly value="${link}" data-link>
         <div class="acts" style="justify-content:flex-end;margin-top:12px"><button class="btn" type="button" data-copy>Copy link</button></div>` });
       s.body.querySelector("[data-copy]").addEventListener("click", async () => {

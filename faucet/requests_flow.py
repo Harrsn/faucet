@@ -412,6 +412,14 @@ def check_fulfilled() -> list[dict]:
                                     "/#/requests", f"request-{r['id']}")
         except Exception as e:                   # noqa: BLE001
             log.warning("push for request %s failed: %s", r["id"], e)
+        try:                                     # and their inbox, if email is set up
+            from . import mailer
+            who = [u for u in [r.get("user_id"), *voters(r["id"])] if u]
+            link = (f"/#/shows/{r['series_id']}" if r.get("series_id")
+                    else f"/#/movies/{r['movie_id']}" if r.get("movie_id") else "/#/requests")
+            mailer.notify_ready(who, r["title"] + (f" ({r['year']})" if r.get("year") else ""), link)
+        except Exception as e:                   # noqa: BLE001
+            log.warning("email for request %s failed: %s", r["id"], e)
     return done
 
 

@@ -2267,6 +2267,51 @@ def api_subtitles_run():
     return {**subtitles.run(force=True), **subtitles.status()}
 
 
+class MailSettings(BaseModel):
+    on: bool | None = None
+    host: str | None = None
+    port: int | None = None
+    security: str | None = None
+    username: str | None = None
+    password: str | None = None
+    from_addr: str | None = None
+    from_name: str | None = None
+    public_url: str | None = None
+
+
+class MailTest(BaseModel):
+    to: str
+
+
+@app.get("/api/mail")
+def api_mail(request: _Request):
+    from . import mailer
+    return {**mailer.status(), "suggested_url": _public_base(request)}
+
+
+@app.put("/api/mail")
+def api_mail_save(body: MailSettings, request: _Request):
+    """Save email settings. The password is write-only: never sent back, and
+    leaving it blank keeps what's stored."""
+    from . import mailer
+    try:
+        mailer.save(body.on, body.host, body.port, body.security, body.username, body.password,
+                    body.from_addr, body.from_name, body.public_url)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {**mailer.status(), "suggested_url": _public_base(request)}
+
+
+@app.post("/api/mail/test")
+def api_mail_test(body: MailTest):
+    """Send a test message with the saved settings, whether or not mail is
+    switched on."""
+    from . import mailer
+    if not mailer.valid_address(body.to.strip()):
+        raise HTTPException(400, "That isn't a valid email address.")
+    return mailer.test(body.to.strip())
+
+
 class WatchlistToggle(BaseModel):
     on: bool
 
