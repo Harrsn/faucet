@@ -15,6 +15,7 @@ const NAV = [
     ["discover", "Discover", icons.compass, links.discover],
     ["calendar", "Calendar", icons.calendar, links.calendar],
     ["requests", "Requests", icons.inbox, links.requests],
+    ["problems", "Problems", icons.flag, links.problems],
   ]],
   ["Manage", [
     ["activity", "Activity", icons.download, links.activity],
@@ -87,6 +88,12 @@ export function setActive(id) {
 export function setRequestsBadge(n) {
   const el = $('#side [data-slot="requests"]');
   if (el) mount(el, n > 0 ? html`<span class="pill" title="${n} need${n === 1 ? "s" : ""} a look">${n}</span>` : "");
+}
+
+// the Problems entry's badge (admins): reports nobody has dealt with yet
+export function setProblemsBadge(n) {
+  const el = $('#side [data-slot="problems"]');
+  if (el) mount(el, n > 0 ? html`<span class="pill" title="${n} open report${n === 1 ? "" : "s"}">${n}</span>` : "");
 }
 
 // live bits: download pill, sidebar counters

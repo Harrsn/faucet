@@ -172,7 +172,7 @@ const EVENTS = {
   "session.revoked": "Session signed out", "session.revoked_others": "Other sessions signed out",
   "session.revoked_all": "Signed out everywhere", "user.created": "Account created", "user.status": "Account status changed",
   "user.role": "Role changed", "user.deleted": "Account deleted", "user.reset_link": "Reset link created",
-  "user.autoapprove": "Request auto-approval changed", "user.request_limit": "Request limit changed", "user.libraries": "Library access changed",
+  "user.autoapprove": "Request auto-approval changed", "user.request_limit": "Request limit changed", "problem.fix": "Problem report fixed", "user.libraries": "Library access changed",
   "invite.created": "Invite created", "invite.revoked": "Invite revoked", "invite.used": "Joined with an invite",
   "settings.registration": "Sign-ups setting changed",
 };

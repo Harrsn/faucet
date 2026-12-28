@@ -1,7 +1,7 @@
 // Entry point: who am I, shell, hash router, ⌘K.
 import { api } from "./api.js";
 import { $, html, mount } from "./dom.js";
-import { renderShell, setActive, setRequestsBadge, updateStatus } from "./shell.js";
+import { renderShell, setActive, setProblemsBadge, setRequestsBadge, updateStatus } from "./shell.js";
 import { initPalette } from "./ui/palette.js";
 import { toast } from "./ui/toast.js";
 
@@ -18,6 +18,7 @@ const ROUTES = [
   [/^\/discover\/?$/, "discover", () => import("./views/discover.js")],
   [/^\/calendar\/?$/, "calendar", () => import("./views/calendar.js")],
   [/^\/requests\/?$/, "requests", () => import("./views/requests.js")],
+  [/^\/problems\/?$/, "problems", () => import("./views/problems.js")],
   [/^\/activity\/?$/, "activity", () => import("./views/activity.js")],
   [/^\/wanted\/?$/, "wanted", () => import("./views/wanted.js")],
   [/^\/setup(?:\/([a-z]+))?\/?$/, "settings", () => import("./views/setup.js")],
@@ -70,7 +71,7 @@ async function route() {
   view.focus({ preventScroll: true });
   window.scrollTo(0, 0);
   // keep the Requests badge current as you move around (fire and forget)
-  api.get("/api/nav").then((n) => setRequestsBadge(n.requests_badge || 0)).catch(() => {});
+  api.get("/api/nav").then((n) => { setRequestsBadge(n.requests_badge || 0); setProblemsBadge(n.problems_badge || 0); }).catch(() => {});
 }
 
 // library sections changed (a library added, a title moved): redraw the sidebar
@@ -83,6 +84,7 @@ async function refreshNav() {
   const active = document.querySelector("#side .nav-a[aria-current]");
   renderShell(me, active ? active.dataset.nav : null, sections);
   setRequestsBadge(nav.requests_badge || 0);
+  setProblemsBadge(nav.problems_badge || 0);
 }
 
 async function boot() {
@@ -95,14 +97,16 @@ async function boot() {
     toast(e.message, "err");
     return;
   }
-  let badge = 0;
+  let badge = 0, problems = 0;
   try {
     const nav = await api.get("/api/nav");
     sections = nav.sections || [];
     badge = nav.requests_badge || 0;
+    problems = nav.problems_badge || 0;
   } catch { sections = []; }
   renderShell(me, "home", sections);
   setRequestsBadge(badge);
+  setProblemsBadge(problems);
   initPalette(me);
   window.addEventListener("hashchange", route);
   if (mfaSetup) { if (location.hash !== "#/account") location.hash = "#/account"; else route(); return; }

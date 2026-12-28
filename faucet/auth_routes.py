@@ -998,3 +998,78 @@ def admin_delete_user(uid: int, request: Request,
     webpush.forget_user(uid)
     _audit("user.deleted", request, admin, gone)
     return {"status": "ok"}
+
+
+# ── problem reports ─────────────────────────────────────────────────────────
+
+class ProblemIn(BaseModel):
+    kind: str
+    title_id: int
+    category: str
+    note: str = ""
+    season: int | None = None
+    episode: int | None = None
+
+
+class ProblemCloseIn(BaseModel):
+    status: str = "fixed"
+    resolution: str = ""
+
+
+def _problem(fn, *a, **k):
+    from . import problems
+    try:
+        return fn(*a, **k)
+    except problems.ProblemError as e:
+        raise HTTPException(e.status, str(e)) from None
+
+
+@router.get("/api/problems")
+def problems_list(user: dict = Depends(require_user)):
+    from . import problems
+    return {"problems": problems.list_for(user), "categories": problems.CATEGORIES}
+
+
+@router.post("/api/problems")
+def problems_report(body: ProblemIn, request: Request, user: dict = Depends(require_user)):
+    verify_csrf(request)
+    from . import problems
+    return _problem(problems.report, user, body.kind, body.title_id, body.category, body.note,
+                    body.season, body.episode)
+
+
+@router.delete("/api/problems/{pid}")
+def problems_delete(pid: int, request: Request, user: dict = Depends(require_user)):
+    verify_csrf(request)
+    from . import problems
+    if not problems.delete(pid, user):
+        raise HTTPException(404, "Report not found")
+    return {"deleted": True}
+
+
+@router.post("/api/problems/{pid}/close")
+def problems_close(pid: int, body: ProblemCloseIn, request: Request, admin: dict = Depends(require_admin)):
+    verify_csrf(request)
+    from . import problems
+    return _problem(problems.close, pid, admin, body.status, body.resolution)
+
+
+@router.post("/api/problems/{pid}/reopen")
+def problems_reopen(pid: int, request: Request, admin: dict = Depends(require_admin)):
+    verify_csrf(request)
+    from . import problems
+    return _problem(problems.reopen, pid)
+
+
+@router.post("/api/problems/{pid}/fix/{action}")
+def problems_fix(pid: int, action: str, request: Request, admin: dict = Depends(require_admin)):
+    verify_csrf(request)
+    from . import problems
+    if action == "regrab":
+        out = _problem(problems.fix_regrab, pid, admin)
+    elif action == "subtitle":
+        out = _problem(problems.fix_subtitle, pid, admin)
+    else:
+        raise HTTPException(404, "Unknown fix")
+    _audit("problem.fix", request, actor=admin, detail=f"{action} #{pid}")
+    return out

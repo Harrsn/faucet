@@ -218,7 +218,7 @@ _ADMIN_ALWAYS = (
 def _admin_only(path: str, method: str) -> bool:
     # /api/requests is user-level (router enforces per-action perms); /api/me/
     # is the signed-in user's own things (calendar link).
-    if path.startswith(("/api/requests", "/api/me/")):
+    if path.startswith(("/api/requests", "/api/me/", "/api/problems")):
         return False
     if any(path.startswith(p) for p in _ADMIN_ALWAYS):
         return True
@@ -2537,8 +2537,12 @@ def api_nav(request: _Request):
     badge = requests_flow.ready_count(user)
     if user.get("role") == "admin":
         badge += requests_flow.pending_count()
-    return {"sections": secs if a is None else [x for x in secs if x["id"] in a],
-            "requests_badge": badge}
+    out = {"sections": secs if a is None else [x for x in secs if x["id"] in a],
+           "requests_badge": badge}
+    if user.get("role") == "admin":
+        from . import problems
+        out["problems_badge"] = problems.open_count()
+    return out
 
 
 @app.post("/api/movies")

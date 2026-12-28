@@ -8,6 +8,7 @@ import { wireMenu } from "../ui/menu.js";
 import { confirmDialog } from "../ui/modal.js";
 import { enhanceRails, rail } from "../ui/rail.js";
 import { releaseSearch } from "../ui/releases.js";
+import { reportProblem } from "../ui/report.js";
 import { toast } from "../ui/toast.js";
 
 export const title = "Movie";
@@ -100,7 +101,9 @@ export async function render(el, ctx) {
               <dt>Quality</dt><dd>${d.file.quality || "unknown"}${d.file.source ? ` · ${d.file.source}` : ""}</dd>
               ${d.file.size ? html`<dt>Size</dt><dd>${bytes(d.file.size)}</dd>` : ""}
               ${d.file.path ? html`<dt>File</dt><dd class="mono">${d.file.path}</dd>` : ""}
-            </dl>` : html`<p class="muted" style="margin:0">Not on disk yet.</p>`}
+            </dl>
+            <div class="acts" style="margin-top:14px"><button class="btn line" type="button" data-report>Report a problem</button></div>`
+            : html`<p class="muted" style="margin:0">Not on disk yet.</p>`}
           ${d.want && admin ? html`<dl class="kv" style="margin-top:14px">
               <dt>Searches</dt><dd>${d.want.search_count || 0}${d.want.last_search ? ` · last ${stamp(d.want.last_search)}` : ""}</dd>
               ${d.want.next_search ? html`<dt>Next search</dt><dd>${stamp(d.want.next_search)}</dd>` : ""}
@@ -110,6 +113,9 @@ export async function render(el, ctx) {
         ${admin ? html`<div class="panel"><h3>Hunt log</h3><div data-log><div class="empty">Loading…</div></div></div>` : ""}
       </div></div>`);
     enhanceRails(el);
+    const rp = el.querySelector("[data-report]");
+    if (rp) rp.addEventListener("click", () => reportProblem({ kind: "movie", title_id: mid,
+      label: m.title + (m.year ? ` (${m.year})` : "") }));
     const cm = el.querySelector("[data-colmonitor]");
     if (cm) cm.addEventListener("click", async () => {
       const c = d.collection, n = c.total - c.have - c.monitored;
