@@ -117,11 +117,66 @@ export async function render(el) {
       <article class="panel integ" data-card="plex"><div class="empty">Loading Plex…</div></article>
 
       <article class="panel integ" data-card="subs"><div class="empty">Loading subtitles…</div></article>
+
+      <article class="panel integ" data-card="mail"><div class="empty">Loading email…</div></article>
     </div>`);
     wire();
     alertsCard().catch((err) => toast(err.message, "err"));
     plexCard().catch((err) => toast(err.message, "err"));
     subsCard().catch((err) => toast(err.message, "err"));
+    mailCard().catch((err) => toast(err.message, "err"));
+  }
+
+  async function mailCard(given) {
+    const box = el.querySelector('[data-card="mail"]');
+    const d = given || await api.get("/api/mail");
+    const set = d.host && d.from_addr;
+    mount(box, html`
+      <div class="integ-h"><h3>Email · SMTP</h3>
+        <span class="istatus ${d.ready ? "ok" : set ? "" : "bad"}" data-mst><span class="dot"></span>${d.ready ? "on" : set ? "off" : "not set up"}</span></div>
+      <p class="muted" style="margin:0">Lets Faucet email an invite link, a password-reset link, and "your request is ready" to members who have an address on their account. Works with any SMTP service; the from address has to be on a domain your provider has verified.</p>
+      <div class="form2">
+        <label class="fld">Server<input class="field" data-ml="host" value="${d.host}" placeholder="smtp.resend.com" autocomplete="off"></label>
+        <label class="fld">Security<select class="field" data-ml="security">
+          ${[["ssl", "SSL/TLS (port 465)"], ["starttls", "STARTTLS (port 587)"], ["none", "None (local relay only)"]].map(([v, l]) =>
+            html`<option value="${v}"${d.security === v ? raw(" selected") : ""}>${l}</option>`)}</select></label>
+        <label class="fld">Port<input class="field" type="number" min="1" max="65535" data-ml="port" value="${d.port}"></label>
+        <label class="fld">Username<input class="field" data-ml="username" value="${d.username}" autocomplete="off"></label>
+        <label class="fld">Password or API key<input class="field" type="password" data-ml="password" autocomplete="new-password" placeholder="${d.password_set ? "•••••• saved — type to replace" : ""}"></label>
+        <label class="fld">From address<input class="field" type="email" data-ml="from_addr" value="${d.from_addr}" placeholder="faucet@yourdomain.com"></label>
+        <label class="fld">From name<input class="field" data-ml="from_name" value="${d.from_name}" maxlength="60"></label>
+        <label class="fld">Links point to<input class="field" data-ml="public_url" value="${d.public_url || d.suggested_url || ""}" placeholder="https://requests.example.com"></label>
+      </div>
+      <label class="check"><input type="checkbox" data-ml="on"${d.on ? raw(" checked") : ""}><span>Send email</span></label>
+      <div class="acts"><button class="btn" type="button" data-msave>Save</button>
+        <input class="field" type="email" data-mto placeholder="Send a test to…" style="max-width:240px">
+        <button class="btn line" type="button" data-mtest>Send test</button></div>
+      ${d.last && !d.last.ok ? html`<p class="lib-warn" style="margin:0">The last message (${stamp(d.last.ts)}) wasn't sent: ${d.last.error}</p>` : ""}`);
+    const v = (k) => box.querySelector(`[data-ml="${k}"]`);
+    v("security").addEventListener("change", () => {
+      const p = { ssl: 465, starttls: 587, none: 25 }[v("security").value];
+      if ([465, 587, 25].includes(Number(v("port").value))) v("port").value = p;
+    });
+    const body = () => ({ on: v("on").checked, host: v("host").value.trim(), port: Number(v("port").value) || null, security: v("security").value,
+      username: v("username").value.trim(), password: v("password").value || null, from_addr: v("from_addr").value.trim(),
+      from_name: v("from_name").value, public_url: v("public_url").value.trim() });
+    box.querySelector("[data-msave]").addEventListener("click", async () => {
+      try { await mailCard(await api.put("/api/mail", body())); toast("Email settings saved."); }
+      catch (err) { toast(err.message, "err"); }
+    });
+    box.querySelector("[data-mtest]").addEventListener("click", async (e) => {
+      const to = box.querySelector("[data-mto]").value.trim();
+      if (!to) { toast("Enter an address to send the test to.", "err"); return; }
+      e.target.disabled = true;
+      try {
+        await api.put("/api/mail", { ...body(), on: d.on });          // test what's typed, without switching it on
+        const r = await api.post("/api/mail/test", { to });
+        const st = box.querySelector("[data-mst]");
+        st.className = `istatus ${r.ok ? "ok" : "bad"}`;
+        mount(st, html`<span class="dot"></span>${r.msg}`);
+      } catch (err) { toast(err.message, "err"); }
+      e.target.disabled = false;
+    });
   }
 
   async function subsCard(given) {

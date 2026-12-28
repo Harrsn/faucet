@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.17.0 — 2026-12-28
+
+### Added
+
+- **Email over SMTP** (Settings → Integrations → *Email*). Works with any
+  SMTP service: server, SSL/TLS or STARTTLS, username, password or API key,
+  from address and name, and the address links should point to. *Send test*
+  tries what is typed without switching mail on. Standard library only; no
+  new dependency. Off until a server and from address are saved and *Send
+  email* is ticked.
+- **Invites by email.** With mail on, *New invite link* has an optional
+  "Email the link to" field. The link is still shown to copy.
+- **Reset links by email.** The reset dialog offers *Email it to <address>*
+  when the account has one.
+- **"Your request is ready" by email** to the requester and everyone who
+  voted, alongside the push. Members set their address and turn these off
+  under Account → *Email*.
+
+### Notes
+
+- The mail password is write-only (never returned by the API), is dropped
+  when the server name changes, and is refused over an unencrypted
+  connection. Like other connection secrets it is in the settings backup.
+- Send failures come back as a plain reason (rejected login, refused
+  sender, unreachable server) and never include the password. A failed
+  background send shows on the Email card.
+- New nullable column `users.email_notify`.
+
 ## 2.16.0 — 2026-12-28
 
 ### Added

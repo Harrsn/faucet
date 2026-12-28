@@ -878,6 +878,7 @@ class InviteIn(BaseModel):
     request_tv_library: int | None = None
     request_movie_library: int | None = None
     autoapprove: bool = False
+    email: str | None = None                     # send the link here as well as showing it
 
 
 @router.get("/api/admin/invites")
@@ -912,7 +913,15 @@ def admin_invite_create(body: InviteIn, request: Request, admin: dict = Depends(
     _audit("invite.created", request, admin, {},
            f"{body.note.strip()[:80] or f'invite #{iid}'} · {body.max_uses} use"
            f"{'' if body.max_uses == 1 else 's'}, {body.days} day{'' if body.days == 1 else 's'}")
-    return {"status": "ok", "id": iid, "token": token, "path": f"/register?invite={token}"}
+    out = {"status": "ok", "id": iid, "token": token, "path": f"/register?invite={token}"}
+    to = (body.email or "").strip()
+    if to:
+        from . import mailer
+        cfg = mailer.config()
+        out.update(_mail_now(to, *mailer.invite_message(_base(request) + out["path"], body.days, cfg["from_name"])))
+        if out["emailed"]:
+            _audit("invite.emailed", request, admin, {}, f"invite #{iid} sent by email")
+    return out
 
 
 @router.delete("/api/admin/invites/{iid}")
@@ -976,14 +985,28 @@ def admin_set_role(uid: int, request: Request, role: str,
 
 
 @router.post("/api/admin/users/{uid}/reset")
-def admin_reset_password(uid: int, request: Request,
+def admin_reset_password(uid: int, request: Request, email: bool = False,
                          admin: dict = Depends(require_admin)):
+    """A one-time reset link for this user, returned to the admin to hand
+    over. With ?email=true it is also sent to the address on the account."""
     verify_csrf(request)
+    u = auth.get_user(uid)
+    if not u:
+        raise HTTPException(404, "User not found")
+    from . import mailer
     token = auth.create_reset_token(uid)
     _audit("user.reset_link", request, admin, _target(uid), "password reset link created")
-    # returned to the admin to hand off (email delivery comes later)
-    return {"status": "ok", "token": token,
-            "reset_path": f"/reset?token={token}"}
+    out = {"status": "ok", "token": token, "reset_path": f"/reset?token={token}",
+           "can_email": bool(mailer.enabled() and mailer.valid_address(u.get("email")))}
+    if email:
+        if not u.get("email"):
+            out.update(emailed=False, email_error="This account has no email address.")
+        else:
+            out.update(_mail_now(u["email"], *mailer.reset_message(
+                u["username"], _base(request) + out["reset_path"], mailer.config()["from_name"])))
+            if out["emailed"]:
+                _audit("user.reset_emailed", request, admin, _target(uid), "reset link sent by email")
+    return out
 
 
 @router.delete("/api/admin/users/{uid}")
@@ -1073,3 +1096,57 @@ def problems_fix(pid: int, action: str, request: Request, admin: dict = Depends(
         raise HTTPException(404, "Unknown fix")
     _audit("problem.fix", request, actor=admin, detail=f"{action} #{pid}")
     return out
+
+
+# ── email ───────────────────────────────────────────────────────────────────
+
+def _base(request: Request) -> str:
+    """Where links in an email should point: the address saved with the mail
+    settings, else the one this request came in on."""
+    from . import mailer, netutil
+    saved = mailer.config()["public_url"]
+    if saved:
+        return saved
+    host = request.headers.get("host") or request.url.netloc
+    return f"{'https' if netutil.is_https(request) else 'http'}://{host}"
+
+
+def _mail_now(to: str, subject: str, text: str, page: str) -> dict:
+    """Send while the admin waits, so the dialog can say whether it went."""
+    from . import mailer
+    if not mailer.enabled():
+        return {"emailed": False, "email_error": "Email isn't switched on (Settings → Integrations → Email)."}
+    try:
+        mailer.send(to, subject, text, page)
+    except mailer.MailError as e:
+        return {"emailed": False, "email_error": str(e)}
+    return {"emailed": True, "emailed_to": to}
+
+
+class MyEmailIn(BaseModel):
+    email: str | None = None
+    notify: bool | None = None
+
+
+@router.get("/api/me/email")
+def my_email(user: dict = Depends(require_user)):
+    from . import mailer
+    u = auth.get_user(user["id"]) or {}
+    return {"email": u.get("email") or "", "notify": u.get("email_notify") != 0, "mail_on": mailer.enabled()}
+
+
+@router.put("/api/me/email")
+def my_email_save(body: MyEmailIn, request: Request, user: dict = Depends(require_user)):
+    verify_csrf(request)
+    from . import db, mailer
+    if body.email is not None:
+        addr = body.email.strip()
+        if addr and not mailer.valid_address(addr):
+            raise HTTPException(400, "That isn't a valid email address.")
+        with db.connect() as c:
+            c.execute("UPDATE users SET email=? WHERE id=?", (addr or None, user["id"]))
+        _audit("user.email", request, user, user, "email address changed" if addr else "email address removed")
+    if body.notify is not None:
+        with db.connect() as c:
+            c.execute("UPDATE users SET email_notify=? WHERE id=?", (1 if body.notify else 0, user["id"]))
+    return my_email(user)

@@ -51,6 +51,7 @@ export async function render(el, ctx) {
     // not answered for an admin who hasn't set two-factor up yet
     api.get("/api/me/sessions").catch(() => ({ sessions: [], activity: [] }))]);
   const push = await pushState();
+  const em = await api.get("/api/me/email").catch(() => null);
   const left = sessionStorage.getItem("faucet-recovery-left");
   sessionStorage.removeItem("faucet-recovery-left");
   mount(el, html`<div class="page" style="max-width:860px">
@@ -93,6 +94,15 @@ export async function render(el, ctx) {
       </form>
       <p class="muted" style="margin:0;font-size:12.5px">Changing it signs out your other devices.</p>
     </section>
+
+    ${em ? html`<section class="panel stack" aria-labelledby="em-h">
+      <div class="integ-h"><h3 id="em-h">Email</h3>
+        <span class="istatus ${em.email ? "ok" : ""}"><span class="dot"></span>${em.email ? "Set" : "None"}</span></div>
+      <p class="muted" style="margin:0">Used to send you a password-reset link if you ask the admin for one${em.mail_on ? ", and to tell you when something you requested is ready" : ""}. Nobody else sees it except the admin.</p>
+      <div class="acts"><input class="field" type="email" data-em value="${em.email}" placeholder="you@example.com" autocomplete="email" style="max-width:320px">
+        <button class="btn line" type="button" data-emsave>Save</button></div>
+      ${em.mail_on ? html`<label class="check"><input type="checkbox" data-emnotify${em.notify ? raw(" checked") : ""}><span>Email me when a request of mine is ready</span></label>` : ""}
+    </section>` : ""}
 
     ${push ? html`<section class="panel stack" aria-labelledby="pn-h">
       <div class="integ-h"><h3 id="pn-h">Notifications on this device</h3>
@@ -159,6 +169,16 @@ export async function render(el, ctx) {
     try { await api.del(`/api/me/sessions/${b.dataset.ssdel}`); toast("Signed out."); again(); }
     catch (err) { toast(err.message, "err"); }
   }));
+  const ems = el.querySelector("[data-emsave]");
+  if (ems) ems.addEventListener("click", async () => {
+    try { await api.put("/api/me/email", { email: el.querySelector("[data-em]").value.trim() }); toast("Saved."); again(); }
+    catch (err) { toast(err.message, "err"); }
+  });
+  const emn = el.querySelector("[data-emnotify]");
+  if (emn) emn.addEventListener("change", async () => {
+    try { await api.put("/api/me/email", { notify: emn.checked }); toast(emn.checked ? "You'll get an email when a request is ready." : "No more ready emails."); }
+    catch (err) { emn.checked = !emn.checked; toast(err.message, "err"); }
+  });
   el.querySelector("[data-setup]").addEventListener("click", () => setup(ctx, again));
   const codes = el.querySelector("[data-codes]");
   if (codes) codes.addEventListener("click", () => withPassword("New recovery codes", "Your old codes stop working.", async (password, close) => {
