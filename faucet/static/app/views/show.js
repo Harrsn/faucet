@@ -43,6 +43,8 @@ export async function render(el, ctx) {
 
   function hero() {
     const s = d.series, m = d.meta || {};
+    let only = null;                              // seasons this show is limited to, if any
+    try { only = s.seasons_only ? JSON.parse(s.seasons_only) : null; } catch { only = null; }
     const p = pctOf(d.have, d.total);
     const genres = (m.genres || []).slice(0, 3);
     const returning = m.status && !["Ended", "Canceled"].includes(m.status);
@@ -61,6 +63,8 @@ export async function render(el, ctx) {
             ${m.status ? html`<span class="tagpill${returning ? " good" : ""}">${returning ? "Returning series" : m.status}</span>` : ""}
           </div>
           ${m.overview ? html`<p>${m.overview}</p>` : ""}
+          ${only ? html`<p class="muted" style="margin:0">Only season${only.length === 1 ? "" : "s"} ${only.join(", ")} ${only.length === 1 ? "is" : "are"} monitored.
+            ${admin ? html`<button class="btn line small" type="button" data-allseasons>Monitor every season</button>` : ""}</p>` : ""}
           ${admin ? html`<div class="acts">
             <button class="btn" type="button" data-hunt${d.wanted ? "" : raw(" disabled")}>${d.wanted ? `Hunt missing (${d.wanted})` : "Nothing missing"}</button>
             <label class="selbox">Monitor
@@ -245,6 +249,11 @@ export async function render(el, ctx) {
         toast(e.message, "err");
       }
       reload();
+    });
+    const allS = el.querySelector("[data-allseasons]");
+    if (allS) allS.addEventListener("click", async () => {
+      try { await api.post(`/api/series/${sid}/seasons`, { seasons: null }); toast("Every season is monitored now."); reload(); }
+      catch (err) { toast(err.message, "err"); }
     });
     el.querySelector("[data-monitor]").addEventListener("change", async (e) => {
       try {

@@ -238,6 +238,40 @@ def _profile_min_res(profile_id: int | None) -> str | None:
     return res[0] if res else None
 
 
+def seasons_only(s: dict | None) -> set[int] | None:
+    """The seasons a show is limited to (None = every season)."""
+    import json
+    raw = (s or {}).get("seasons_only")
+    if not raw:
+        return None
+    try:
+        out = {int(x) for x in json.loads(raw)}
+    except (ValueError, TypeError):
+        return None
+    return out or None
+
+
+def set_seasons(series_id: int, seasons: list[int] | None) -> None:
+    """Monitor only these seasons of a show (None or [] = every season), and
+    bring its wants into line."""
+    import json
+    clean = sorted({int(x) for x in (seasons or []) if int(x) > 0})
+    with db.connect() as c:
+        c.execute("UPDATE series SET seasons_only=? WHERE id=?",
+                  (json.dumps(clean) if clean else None, series_id))
+    reconcile(series_id)
+
+
+def widen_seasons(series_id: int, seasons: list[int] | None) -> None:
+    """Make sure these seasons are monitored: a show limited to some seasons
+    gains them; a show monitored in full is left alone. With None, a limited
+    show becomes monitored in full."""
+    cur = seasons_only(get_series(series_id))
+    if cur is None:
+        return
+    set_seasons(series_id, sorted(cur | {int(x) for x in seasons}) if seasons else None)
+
+
 def reconcile(series_id: int) -> dict:
     """Diff canonical episodes vs. library for one series; populate `wanted`.
     Respects the series monitor_mode: 'none' skips entirely, 'future' only wants
@@ -256,6 +290,13 @@ def reconcile(series_id: int) -> dict:
     cutoff = None
     if mode == "future" and s.get("added_ts"):
         cutoff = s["added_ts"][:10]               # YYYY-MM-DD
+
+    only = seasons_only(s)
+    if only is not None:
+        # seasons outside the monitored set are never hunted: drop their wants
+        with db.connect() as c:
+            c.execute("DELETE FROM wanted WHERE kind='episode' AND series_id=? AND status='wanted' "
+                      "AND season NOT IN (%s)" % ",".join("?" * len(only)), (series_id, *sorted(only)))
 
     target_res = _profile_min_res(s.get("profile_id"))
     target_rank = _RES_RANK.get(target_res, 0)
@@ -289,6 +330,8 @@ def reconcile(series_id: int) -> dict:
         # season 0 is "specials" — skip from missing-hunting by default
         if season == 0:
             continue
+        if only is not None and season not in only:
+            continue                              # this season isn't monitored
         owned = library.have_episode(s["title"], season, episode, series_id)
         if not owned:
             _add_wanted(series_id, season, episode, ep["title"], "missing")

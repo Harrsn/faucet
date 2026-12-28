@@ -131,6 +131,11 @@ class RequestIn(BaseModel):
     title: str
     year: int | None = None
     poster: str | None = None
+    seasons: list[int] | None = None           # TV: only these seasons (None = the whole show)
+
+
+class RequestLimitIn(BaseModel):
+    limit: int | None = None                    # None = the general limit, -1 = no limit
 
 
 # ── request / approval flow ─────────────────────────────────────────────────
@@ -141,9 +146,11 @@ def _tell_requester(req_id: int, decider: dict, title: str, body: str) -> None:
     from . import db, webpush
     with db.connect() as c:
         r = c.execute("SELECT user_id, title FROM requests WHERE id=?", (req_id,)).fetchone()
-    if r and r["user_id"] and r["user_id"] != decider.get("id"):
-        webpush.notify_async(webpush.notify_user, r["user_id"], title,
-                             body.format(title=r["title"]), "/#/requests", f"request-{req_id}")
+    from . import requests_flow
+    for uid in ([r["user_id"]] if r else []) + requests_flow.voters(req_id):
+        if uid and uid != decider.get("id"):         # whoever asked, and whoever +1'd
+            webpush.notify_async(webpush.notify_user, uid, title,
+                                 body.format(title=r["title"]), "/#/requests", f"request-{req_id}")
 
 
 @router.post("/api/requests")
@@ -154,7 +161,8 @@ def create_request_ep(body: RequestIn, request: Request,
     if body.media_type not in ("tv", "series", "movie"):
         raise HTTPException(400, "media_type must be 'tv' or 'movie'.")
     out = requests_flow.create_request(
-        user, body.media_type, body.tmdb_id, body.title, body.year, body.poster)
+        user, body.media_type, body.tmdb_id, body.title, body.year, body.poster,
+        seasons=body.seasons)
     if out.get("status") == "unknown_title":
         raise HTTPException(400, out["error"])
     if out.get("status") == "limit_reached":
@@ -173,6 +181,42 @@ def list_requests_ep(request: Request, scope: str = "auto",
     from . import requests_flow
     return {"requests": requests_flow.list_requests(user, scope),
             "quota": requests_flow.quota(user)}
+
+
+@router.post("/api/requests/{req_id}/vote")
+def request_vote_ep(req_id: int, request: Request, user: dict = Depends(require_user)):
+    """+1 someone else's open request."""
+    verify_csrf(request)
+    from . import requests_flow
+    out = requests_flow.vote(req_id, user)
+    if out["status"] == "not_found":
+        raise HTTPException(404, "That request isn't open.")
+    return out
+
+
+@router.delete("/api/requests/{req_id}/vote")
+def request_unvote_ep(req_id: int, request: Request, user: dict = Depends(require_user)):
+    verify_csrf(request)
+    from . import requests_flow
+    return {"removed": requests_flow.unvote(req_id, user)}
+
+
+@router.post("/api/admin/users/{uid}/request-limit")
+def admin_set_request_limit(uid: int, body: RequestLimitIn, request: Request,
+                            admin: dict = Depends(require_admin)):
+    """A member's own request limit: a number, -1 for none, null for the
+    general limit (Settings → General)."""
+    verify_csrf(request)
+    if not auth.get_user(uid):
+        raise HTTPException(404, "No such user")
+    if body.limit is not None and not -1 <= body.limit <= 500:
+        raise HTTPException(400, "A limit is between 0 and 500 (or -1 for none).")
+    from . import db
+    with db.connect() as c:
+        c.execute("UPDATE users SET request_limit=? WHERE id=?", (body.limit, uid))
+    _audit("user.request_limit", request, admin, _target(uid),
+           "the general limit" if body.limit is None else "no limit" if body.limit < 0 else str(body.limit))
+    return {"status": "ok"}
 
 
 @router.post("/api/requests/seen")

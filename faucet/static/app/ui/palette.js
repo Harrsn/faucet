@@ -210,8 +210,15 @@ async function addTmdb(i) {
       location.href = x.media_type === "tv" ? links.show(r.id) : links.movie(r.id);
       close();
     } else {
-      const r = await api.post("/api/requests", { media_type: x.media_type, ...body });
+      let seasons = null;
+      if (x.media_type === "tv") {
+        close();
+        seasons = await chooseSeasons(x);
+        if (seasons === undefined) return;            // cancelled
+      }
+      const r = await api.post("/api/requests", { media_type: x.media_type, ...body, seasons });
       toast(r.status === "auto_approved" ? `Requested ${x.title} — approved.`
+        : r.status === "voted" ? `Someone already asked for ${x.title}. Your vote has been added.`
         : r.status === "already_requested" ? `${x.title} was already requested.`
         : r.status === "already_elsewhere" ? r.error
         : r.status === "already_available" ? `${x.title} is already in the library.`
@@ -221,6 +228,39 @@ async function addTmdb(i) {
   } catch (e) {
     toast(e.message, "err");
   }
+}
+
+// For a show: the whole thing, or just some seasons? Resolves to null (whole
+// show), a list of season numbers, or undefined when cancelled. Shows with a
+// single season, and anything TMDb can't describe, skip the question.
+async function chooseSeasons(x) {
+  let n = 0;
+  try { n = (await api.get(`/api/meta/details/tv/${x.tmdb_id}`)).seasons || 0; } catch { n = 0; }
+  if (n < 2) return null;
+  const { openModal } = await import("./modal.js");
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    const m = openModal({ title: `Request ${x.title}`, onClose: () => finish(undefined), body: html`<div class="stack">
+      <label class="check"><input type="radio" name="rq-scope" value="all" checked><span>The whole show <span class="muted">· all ${n} seasons, and new ones as they air</span></span></label>
+      <label class="check"><input type="radio" name="rq-scope" value="some"><span>Only some seasons</span></label>
+      <fieldset class="fset" data-seasons disabled><legend>Seasons</legend>
+        <div style="display:flex;flex-wrap:wrap;gap:6px 16px">${Array.from({ length: n }, (_, i) => html`<label class="check"><input type="checkbox" data-sn="${i + 1}"><span>Season ${i + 1}</span></label>`)}</div>
+      </fieldset>
+      <div class="acts" style="justify-content:flex-end"><button class="btn line" type="button" data-cancel>Cancel</button>
+        <button class="btn" type="button" data-go>Request</button></div></div>` });
+    const b = m.body;
+    b.querySelectorAll('[name="rq-scope"]').forEach((r) => r.addEventListener("change", () => {
+      b.querySelector("[data-seasons]").disabled = b.querySelector('[name="rq-scope"]:checked').value !== "some";
+    }));
+    b.querySelector("[data-cancel]").addEventListener("click", () => { finish(undefined); m.close(); });
+    b.querySelector("[data-go]").addEventListener("click", () => {
+      if (b.querySelector('[name="rq-scope"]:checked').value === "all") { finish(null); m.close(); return; }
+      const picked = [...b.querySelectorAll("[data-sn]:checked")].map((c) => Number(c.dataset.sn));
+      if (!picked.length) { toast("Tick at least one season.", "err"); return; }
+      finish(picked); m.close();
+    });
+  });
 }
 
 async function grab(i, btn) {

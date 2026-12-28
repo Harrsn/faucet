@@ -1454,6 +1454,21 @@ def api_movie_library(mid: int, body: SaveToBody):
     return _save_to("movie", mid, body.library_id)
 
 
+class SeasonsIn(BaseModel):
+    seasons: list[int] | None = None            # None / [] = every season
+
+
+@app.post("/api/series/{sid}/seasons")
+def api_series_seasons(sid: int, body: SeasonsIn):
+    """Monitor only these seasons of a show (or all of them again)."""
+    from . import series as series_mod
+    if not series_mod.get_series(sid):
+        raise HTTPException(404, "Series not found")
+    series_mod.set_seasons(sid, body.seasons)
+    only = series_mod.seasons_only(series_mod.get_series(sid))
+    return {"seasons_only": sorted(only) if only else None}
+
+
 @app.get("/api/series/{sid}/detail")
 def api_series_detail(sid: int, request: _Request):
     """Everything the show page needs: the series, TMDb metadata, every
